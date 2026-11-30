@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1 - 2026-11-30
+
+- **Domain accounts:** giving a domain account to `-SqlUser` now stops with a clear message: leave out `-SqlUser` and run PowerShell as that account. The README explains both ways to sign in to SQL.
+
 ## 1.0.0 - 2026-11-30
 
 First release in LogRhythmToolchest.

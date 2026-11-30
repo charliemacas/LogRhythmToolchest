@@ -21,8 +21,9 @@
     Database holding alarm history. Default: LogRhythm_Alarms.
 
 .PARAMETER SqlUser
-    SQL login to use, for example sa. By default your Windows login is used. The password is read from
-    LR_SQL_PASSWORD, or asked for.
+    SQL login to use, for example sa. The password is read from LR_SQL_PASSWORD, or asked for. Leave it out to
+    use the Windows account running PowerShell. Domain accounts (DOMAIN\user) can't be given here: run PowerShell
+    as that account instead, for example: runas /user:DOMAIN\user powershell
 
 .PARAMETER PMHost
     Host name or IP address of the Platform Manager, for the Admin API. Default: localhost.
@@ -108,7 +109,7 @@ trap {
     Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
     exit 1
 }
-$script:Version = '1.0.0'
+$script:Version = '1.0.1'
 . (Join-Path $PSScriptRoot 'LrCommon.ps1')
 . (Join-Path $PSScriptRoot 'LrWordReport.ps1')
 
@@ -383,6 +384,7 @@ function New-LrSqlConnection {
     $builder['Application Name'] = 'LrMitreReport'
     $builder['Connect Timeout'] = 15
     $builder['TrustServerCertificate'] = $true
+    if ($SqlUser -match '\\') { throw "-SqlUser only takes SQL logins such as sa. '$SqlUser' is a Windows account: leave out -SqlUser and run PowerShell as that account instead (runas /user:$SqlUser powershell)." }
     if ($SqlUser) {
         $password = $env:LR_SQL_PASSWORD
         if (-not $password) {
@@ -397,7 +399,7 @@ function New-LrSqlConnection {
     else { $builder['Integrated Security'] = $true }
     $connection = New-Object System.Data.SqlClient.SqlConnection $builder.ConnectionString
     try { $connection.Open() }
-    catch { throw "Could not connect to SQL Server '$SqlServer', database '$SqlDatabase': $($_.Exception.Message) Run as a Windows user with read access to the database, or use -SqlUser." }
+    catch { throw "Could not connect to SQL Server '$SqlServer', database '$SqlDatabase': $($_.Exception.Message) Without -SqlUser, the Windows account running PowerShell is used and needs read access to the database. With -SqlUser, give a SQL login such as sa." }
     return $connection
 }
 

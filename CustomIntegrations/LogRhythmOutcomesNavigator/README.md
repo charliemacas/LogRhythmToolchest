@@ -32,7 +32,9 @@ The script only sends SQL `SELECT` statements and API `GET` requests, so it chan
 ## What you need
 
 - **Windows PowerShell 5.1**, which is already on the Platform Manager. Nothing else needs installing, and Office isn't needed.
-- **Read access to `LogRhythmEMDB` and `LogRhythm_Alarms`.** The script uses your Windows login, or a SQL login with `-SqlUser`.
+- **Read access to `LogRhythmEMDB` and `LogRhythm_Alarms`**, through one of these:
+  - **A Windows or domain account:** leave out `-SqlUser`. The script signs in as the account running PowerShell, with no password prompt. To use a different domain account, start PowerShell as it with `runas /user:DOMAIN\user powershell`.
+  - **A SQL login, such as `sa`:** add `-SqlUser sa`. `-SqlUser` only takes SQL logins, so `DOMAIN\user` doesn't work there.
 - **For log source health only:** a LogRhythm API token, created in the Client Console by registering a third-party application. Leave it out with `-NoSurface`.
 
 ---
@@ -159,7 +161,8 @@ The reports list your rule names, log sources and detection gaps. Each SQL run a
 
 | Message | What to do |
 |---|---|
-| `Could not connect to SQL Server` | Check the server name, then use a login with read access to both databases, for example `-SqlUser sa` |
+| `Could not connect to SQL Server` | Check the server name, then use a login with read access to both databases: run PowerShell as a Windows account that has it, or use a SQL login such as `-SqlUser sa` |
+| `-SqlUser only takes SQL logins` | You gave a domain account. Leave out `-SqlUser` and run PowerShell as that account |
 | `Table dbo.AIERule was not found` | Check `-SqlDatabase`, and that the login can read it |
 | `Could not tell which dbo.AIERule column holds the rule name` | The message lists the columns. Please open an issue with that list |
 | `Alarm history could not be read` | Check `-SqlAlarmDatabase` and the login's access to it |
