@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.5 - 2026-11-30
+
+- **Alarm retention:** the default windows now fit LogRhythm's usual 90-day alarm retention. A rule is active (validated) with an alarm in the last 60 days, gone quiet if its last alarm was 60 to 90 days ago, and has no alarm on record with none in 90 days. Before, the 90-day active window filled the whole retention, so no rule could ever show as gone quiet. The script also reads how far back the alarm history really goes. If it's shorter, it uses that and says so at the top of the report.
+
 ## 1.0.4 - 2026-11-30
 
 - **Email:** `-SmtpServer`, `-MailFrom` and `-MailTo` email the HTML report and Word briefing when the run finishes, with a built-in template showing both Coverage Scores, rule health and changes. Also adds `-MailTemplateFile` for your own body, `-SmtpCredentialFile` and `-SaveSmtpCredential` for servers that need a login, and `-MailPickupFolder` to preview the email as an `.eml` file. The README shows how to set this up as a scheduled task.

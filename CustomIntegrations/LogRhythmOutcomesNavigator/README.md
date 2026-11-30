@@ -115,17 +115,19 @@ A rule is judged by the alarms it raised, because the alarm history is the firin
 
 | Rule status | Meaning | Technique score |
 |---|---|---|
-| **Active** | Raised an alarm in the last 90 days | Validated, 75-100 |
-| **Gone quiet** | Raised an alarm in the last 365 days, but not in the last 90 | Quiet, 50-74 |
-| **No alarm on record** | Has an alarm rule, but no alarm in the last 365 days | Unvalidated, 20-49 |
+| **Active** | Raised an alarm in the last 60 days | Validated, 75-100 |
+| **Gone quiet** | Last alarm 60 to 90 days ago | Quiet, 50-74 |
+| **No alarm on record** | Has an alarm rule, but no alarm in the last 90 days | Unvalidated, 20-49 |
 | **Alarming off** | Has no linked alarm rule, so firing can't be checked | Unvalidated, 20-49 |
 | **Disabled** | Not active in the EMDB, or past its expiration date | Not counted |
 
 ### Validated coverage, or all coverage
 
-By default the matrix and the Coverage Score count **validated coverage only**: techniques with a rule that raised an alarm in the last 90 days. Those detections are proven to work. Techniques whose rules have gone quiet or have no alarm on record show as hatched tiles and score 0.
+By default the matrix and the Coverage Score count **validated coverage only**: techniques with a rule that raised an alarm in the last 60 days. Those detections are proven to work. Techniques whose rules have gone quiet or have no alarm on record show as hatched tiles and score 0.
 
 Switch on **Include unvalidated coverage** above the matrix to count every enabled, tagged rule, as the scores in the table above. The cards change to match. The Word briefing gives both scores.
+
+The 90-day limit matches LogRhythm's usual alarm retention: older alarms are deleted, so they can't be checked. The script reads how far back the alarm history really goes. If it's less than 90 days, it uses what exists and says so at the top of the report. Change the windows with `-StaleDays` and `-AlarmDays`.
 
 Each additional rule in the same state adds 5 points within the band. The Coverage Score is the average across all parent techniques, and a parent takes the best score of its own rules and its sub-techniques' rules.
 
@@ -147,8 +149,8 @@ Each additional rule in the same state adds 5 points within the band. The Covera
 | `-SqlUser` | Windows login | SQL login. The password comes from `LR_SQL_PASSWORD`, or you're asked for it |
 | `-PMHost`, `-Port`, `-BaseUrl` | `localhost`, 8501 | Where the Admin API is, for log sources |
 | `-SkipCertificateCheck` | | Accept a self-signed Platform Manager certificate |
-| `-StaleDays` | 90 | Days within which an alarm makes a rule active |
-| `-AlarmDays` | 365 | How far back to read alarms |
+| `-StaleDays` | 60 | Days within which an alarm makes a rule active. An older last alarm makes it gone quiet |
+| `-AlarmDays` | 90 | How far back to read alarms, usually the alarm retention. Shortened automatically if the history is shorter |
 | `-SilentDays` | 7 | Days without a log before a log source counts as stopped |
 | `-NoWord`, `-NoSurface`, `-NoCompare` | | Skip the Word briefing, log sources, or the comparison with the last run |
 | `-SaveRaw` | | Also save the collected data in the run's `data` folder |

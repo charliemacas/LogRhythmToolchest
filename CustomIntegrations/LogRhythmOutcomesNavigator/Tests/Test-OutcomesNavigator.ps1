@@ -21,7 +21,7 @@ New-Item -ItemType Directory -Path $work | Out-Null
 $fake = @'
 $script:FakeRules = @(
     , @(1, 'WIN_Credential dump from LSASS_T1003.001', 501, 1, @(2, 9))
-    , @(2, 'NET_Internal port scan_T1046', 502, 1, @(200))
+    , @(2, 'NET_Internal port scan_T1046', 502, 1, @(75))
     , @(3, 'CLD_Cloud account sign-in from new country_T1078.004', 503, 1, @())
     , @(4, 'WIN_Scheduled task created_T1053.005', $null, 1, @())
     , @(5, 'WIN_Security tool stopped_T1562.001', 505, 1, @(4))
@@ -52,6 +52,9 @@ function New-FakeConnection {
             if ($q -match 'INFORMATION_SCHEMA') {
                 $rows = @(foreach ($c in 'AIERuleID', 'Name', 'AlarmRuleID', 'RecordStatus', 'ExpirationDate', 'AIERuleGroup') { , @('dbo', 'AIERule', $c, 'x') })
                 return , (New-FakeTable @(@('TABLE_SCHEMA', [string]), @('TABLE_NAME', [string]), @('COLUMN_NAME', [string]), @('DATA_TYPE', [string])) $rows).CreateDataReader()
+            }
+            if ($q -match 'MIN\(') {
+                return , (New-FakeTable @(, @('OldestAlarm', [datetime])) @(, @(, (Get-Date).ToUniversalTime().AddDays(-80)))).CreateDataReader()
             }
             if ($q -match 'WITH \(NOLOCK\)') {
                 $rows = @(foreach ($r in $script:FakeRules) {
@@ -95,6 +98,8 @@ $mail = Join-Path $work 'mail'
 $log = & powershell -NoProfile -ExecutionPolicy Bypass -File $copy -NoSurface -Deployment 'Test' -Sector 'Financial services' -OutputRoot $out -NoOpen -MailPickupFolder $mail -MailFrom 'siem@example.com' -MailTo 'soc@example.com, ciso@example.com' 2>&1 | ForEach-Object { "$_" }
 $log | ForEach-Object { Write-Host "    $_" }
 Assert-Equal 'script exit code' 0 $LASTEXITCODE
+Assert-Equal 'alarm history shorter than 90 days is detected' $true (($log -join ' ') -match 'Alarm history only goes back 80 days')
+Assert-Equal 'quiet window is 60-80 days' $true (($log -join ' ') -match 'Gone quiet: last alarm 60-80 days ago')
 $run = Get-ChildItem (Join-Path $out 'Test') -Directory | Select-Object -First 1
 $data = Join-Path $run.FullName 'data'
 Assert-Equal 'run folder holds only the HTML report and Word briefing' '.docx .html' ((@(Get-ChildItem $run.FullName -File | ForEach-Object { $_.Extension }) | Sort-Object) -join ' ')
@@ -102,7 +107,7 @@ Assert-Equal 'run folder holds only the HTML report and Word briefing' '.docx .h
 $rules = @{}
 Import-Csv (Get-ChildItem $data -Filter 'rules_*.csv').FullName | ForEach-Object { $rules[$_.rule] = $_ }
 Assert-Equal 'sub-technique rule with a recent alarm is Active' 'Active' $rules['WIN_Credential dump from LSASS_T1003.001'].status
-Assert-Equal 'rule with only an old alarm is Quiet' 'Quiet' $rules['NET_Internal port scan_T1046'].status
+Assert-Equal 'rule last alarmed 75 days ago is Quiet' 'Quiet' $rules['NET_Internal port scan_T1046'].status
 Assert-Equal 'rule with alarming on and no alarm' 'NeverFired' $rules['CLD_Cloud account sign-in from new country_T1078.004'].status
 Assert-Equal 'rule with no alarm rule is Alarming off' 'Unknown' $rules['WIN_Scheduled task created_T1053.005'].status
 Assert-Equal 'retired technique ID moves to its replacement' 'T1685' $rules['WIN_Security tool stopped_T1562.001'].techniques

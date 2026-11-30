@@ -1297,7 +1297,7 @@ function renderRules() {
       `<div class="grid">`
     + ruleCard('enabled', 'Enabled rules', enabled.length, `${RULES.length} rules in total &bull; ${learning} learning`, '')
     + ruleCard('active', 'Active', n('active'), `raised an alarm in the last ${STALE_DAYS} days`, 'good')
-    + ruleCard('quiet', 'Gone quiet', n('quiet'), `alarmed before, but not in ${STALE_DAYS} days - check the log source`, n('quiet') ? 'blue' : 'good')
+    + ruleCard('quiet', 'Gone quiet', n('quiet'), `last alarm ${STALE_DAYS}-${ALARM_DAYS} days ago, none since - check the log source`, n('quiet') ? 'blue' : 'good')
     + ruleCard('never', 'No alarm on record', n('never'), `alarming is on, but no alarm in the last ${ALARM_DAYS} days - validate them`, n('never') ? 'purple' : 'good')
     + ruleCard('alarmoff', 'Alarming off', n('alarmoff'), 'firing cannot be checked for these rules', n('alarmoff') ? 'warn' : 'good')
     + ruleCard('untagged', 'No technique ID', n('untagged'), "enabled, but don't count towards coverage", n('untagged') ? 'warn' : 'good')
@@ -1556,7 +1556,7 @@ function openScoreHelp() {
                 : `<p class="note">Showing validated coverage only, so quiet and unvalidated techniques score 0. Switch on "Include unvalidated coverage" to count them with the scores below.</p>`)
     + `<table class="factors"><thead><tr><th>Technique state</th><th>Score</th></tr></thead><tbody>`
     + `<tr><td><span class="tag s-validated">Validated</span> a mapped rule raised an alarm in the last ${STALE_DAYS} days</td><td>75 - 100</td></tr>`
-    + `<tr><td><span class="tag s-quiet">Quiet</span> mapped rules raised alarms before, but not recently</td><td>50 - 74</td></tr>`
+    + `<tr><td><span class="tag s-quiet">Quiet</span> mapped rules last raised an alarm ${STALE_DAYS}-${ALARM_DAYS} days ago</td><td>50 - 74</td></tr>`
     + `<tr><td><span class="tag s-unvalidated">Unvalidated</span> no alarm on record in the last ${ALARM_DAYS} days, or alarming is off</td><td>20 - 49</td></tr>`
     + `<tr><td><span class="tag s-none">Not covered</span> no enabled rule is mapped</td><td>0</td></tr>`
     + `</tbody></table>`

@@ -44,10 +44,12 @@
     Sector for threat prioritisation, for example "Financial services". Run with -ListSectors to see the options.
 
 .PARAMETER StaleDays
-    A rule counts as active if it raised an alarm in this many days. Default: 90.
+    A rule counts as active (validated) if it raised an alarm in this many days. A rule whose last alarm is older
+    counts as gone quiet. Default: 60.
 
 .PARAMETER AlarmDays
-    How far back to read alarms. A rule with no alarm in this period is shown as having no alarm on record. Default: 365.
+    How far back to read alarms. A rule with no alarm in this period is shown as having no alarm on record. Default: 90,
+    the usual LogRhythm alarm retention. If the alarm history doesn't go back this far, the history that exists is used.
 
 .PARAMETER SilentDays
     A log source counts as stopped if its last log is older than this. Default: 7.
@@ -133,8 +135,8 @@ param(
     [switch]$SkipCertificateCheck,
     [string]$Deployment = $env:COMPUTERNAME,
     [string]$Sector = '',
-    [ValidateRange(1, 3650)][int]$StaleDays = 90,
-    [ValidateRange(1, 3650)][int]$AlarmDays = 365,
+    [ValidateRange(1, 3650)][int]$StaleDays = 60,
+    [ValidateRange(1, 3650)][int]$AlarmDays = 90,
     [ValidateRange(1, 3650)][int]$SilentDays = 7,
     [switch]$NoWord,
     [switch]$NoSurface,
@@ -163,7 +165,7 @@ trap {
     Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
     exit 1
 }
-$script:Version = '1.0.4'
+$script:Version = '1.0.5'
 . (Join-Path $PSScriptRoot 'LrCommon.ps1')
 . (Join-Path $PSScriptRoot 'LrWordReport.ps1')
 
@@ -511,6 +513,11 @@ function Get-SqlAlarmSummary {
         if (-not $ruleColumn -or -not $dateColumn) { throw "dbo.Alarm in $SqlAlarmDatabase does not have the expected columns. Columns: $($names -join ', ')" }
         # NOLOCK, so that this read never blocks alarm processing
         $rows = Invoke-SqlRows $connection "SELECT [$ruleColumn] AS RuleKey, COUNT_BIG(*) AS Alarms, MAX([$dateColumn]) AS LastAlarm FROM $db.[dbo].[Alarm] WITH (NOLOCK) WHERE [$dateColumn] >= '$since' GROUP BY [$ruleColumn]"
+        # How far back alarm history goes: LogRhythm deletes alarms after the alarm retention period (often 90 days)
+        $oldestRows = Invoke-SqlRows $connection "SELECT MIN([$dateColumn]) AS OldestAlarm FROM $db.[dbo].[Alarm] WITH (NOLOCK)"
+        $oldestRow = if ($oldestRows -and $oldestRows.Count) { $oldestRows[0] } else { $null }
+        $oldest = if ($oldestRow) { ConvertTo-UtcDate $oldestRow['OldestAlarm'] } else { $null }
+        $historyDays = if ($oldest) { [int][math]::Round(($now - $oldest).TotalDays) } else { $null }
     }
     finally { $connection.Dispose() }
     $total = [long]0
@@ -520,7 +527,7 @@ function Get-SqlAlarmSummary {
         $total += [long]$row['Alarms']
         @{ key = (Get-AlarmName $name); name = $name; count = [int]$row['Alarms']; last = (Format-UtcDate (ConvertTo-UtcDate $row['LastAlarm'])) }
     }
-    return @{ source = 'SQL'; stopped = ''; ok = $true; error = ''; total = $total; capped = $false; days = $AlarmDays; rows = @($out | Where-Object { $_ }); samples = @() }
+    return @{ source = 'SQL'; stopped = ''; ok = $true; error = ''; total = $total; capped = $false; days = $AlarmDays; historyDays = $historyDays; rows = @($out | Where-Object { $_ }); samples = @() }
 }
 
 function ConvertTo-LrRuleRows($Rows, [hashtable]$Map) {
@@ -664,6 +671,15 @@ else {
         Write-Warn 'Raw data saved in the data folder of this run. It holds details of this deployment - keep it private.'
     }
 }
+
+# Use the alarm history that actually exists (alarm retention), so 'No alarm on record' and 'Gone quiet' mean what they say
+$historyDays = Get-Field $alarmData 'historyDays'
+if ($historyDays -and [int]$historyDays -lt ($AlarmDays - 1)) {
+    $AlarmDays = [math]::Max(1, [int]$historyDays)
+    Add-DataNote "Alarm history only goes back $AlarmDays days (the alarm retention), so 'No alarm on record' means no alarm in those $AlarmDays days."
+}
+if ($AlarmDays -le $StaleDays) { Add-DataNote "Alarm history covers $AlarmDays days, no more than the $StaleDays-day active window, so no rule can show as gone quiet. Lower -StaleDays to measure it." }
+else { Write-Info "Active: an alarm in the last $StaleDays days. Gone quiet: last alarm $StaleDays-$AlarmDays days ago. No alarm on record: none in $AlarmDays days." }
 
 if (-not $alarmData.total -and -not @($alarmData.rows | Where-Object { $_ }).Count) { Add-DataNote "No AI Engine alarms were found for the last $AlarmDays days, so no rule can show as validated." }
 

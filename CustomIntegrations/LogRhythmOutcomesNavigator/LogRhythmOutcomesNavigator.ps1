@@ -44,10 +44,12 @@
     Sector for threat prioritisation, for example "Financial services". Run with -ListSectors to see the options.
 
 .PARAMETER StaleDays
-    A rule counts as active if it raised an alarm in this many days. Default: 90.
+    A rule counts as active (validated) if it raised an alarm in this many days. A rule whose last alarm is older
+    counts as gone quiet. Default: 60.
 
 .PARAMETER AlarmDays
-    How far back to read alarms. A rule with no alarm in this period is shown as having no alarm on record. Default: 365.
+    How far back to read alarms. A rule with no alarm in this period is shown as having no alarm on record. Default: 90,
+    the usual LogRhythm alarm retention. If the alarm history doesn't go back this far, the history that exists is used.
 
 .PARAMETER SilentDays
     A log source counts as stopped if its last log is older than this. Default: 7.
@@ -133,8 +135,8 @@ param(
     [switch]$SkipCertificateCheck,
     [string]$Deployment = $env:COMPUTERNAME,
     [string]$Sector = '',
-    [ValidateRange(1, 3650)][int]$StaleDays = 90,
-    [ValidateRange(1, 3650)][int]$AlarmDays = 365,
+    [ValidateRange(1, 3650)][int]$StaleDays = 60,
+    [ValidateRange(1, 3650)][int]$AlarmDays = 90,
     [ValidateRange(1, 3650)][int]$SilentDays = 7,
     [switch]$NoWord,
     [switch]$NoSurface,
@@ -163,7 +165,7 @@ trap {
     Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
     exit 1
 }
-$script:Version = '1.0.4'
+$script:Version = '1.0.5'
 # A partial paste would otherwise run part of the script
 if (-not $MyInvocation.MyCommand.ScriptBlock.ToString().TrimEnd().EndsWith('# END OF SCRIPT')) {
     Write-Host '[ERROR] This script is incomplete, so the paste was probably cut short. Copy the whole file again.' -ForegroundColor Red
@@ -1589,79 +1591,79 @@ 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
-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
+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
 '@
 $script:EmbeddedAssets['logo_mark.png'] = @'
 H4sIAAAAAAAEAAGsEVPuiVBORw0KGgoAAAANSUhEUgAAAGAAAABLCAYAAACP84LNAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMA
@@ -2668,6 +2670,11 @@ function Get-SqlAlarmSummary {
         if (-not $ruleColumn -or -not $dateColumn) { throw "dbo.Alarm in $SqlAlarmDatabase does not have the expected columns. Columns: $($names -join ', ')" }
         # NOLOCK, so that this read never blocks alarm processing
         $rows = Invoke-SqlRows $connection "SELECT [$ruleColumn] AS RuleKey, COUNT_BIG(*) AS Alarms, MAX([$dateColumn]) AS LastAlarm FROM $db.[dbo].[Alarm] WITH (NOLOCK) WHERE [$dateColumn] >= '$since' GROUP BY [$ruleColumn]"
+        # How far back alarm history goes: LogRhythm deletes alarms after the alarm retention period (often 90 days)
+        $oldestRows = Invoke-SqlRows $connection "SELECT MIN([$dateColumn]) AS OldestAlarm FROM $db.[dbo].[Alarm] WITH (NOLOCK)"
+        $oldestRow = if ($oldestRows -and $oldestRows.Count) { $oldestRows[0] } else { $null }
+        $oldest = if ($oldestRow) { ConvertTo-UtcDate $oldestRow['OldestAlarm'] } else { $null }
+        $historyDays = if ($oldest) { [int][math]::Round(($now - $oldest).TotalDays) } else { $null }
     }
     finally { $connection.Dispose() }
     $total = [long]0
@@ -2677,7 +2684,7 @@ function Get-SqlAlarmSummary {
         $total += [long]$row['Alarms']
         @{ key = (Get-AlarmName $name); name = $name; count = [int]$row['Alarms']; last = (Format-UtcDate (ConvertTo-UtcDate $row['LastAlarm'])) }
     }
-    return @{ source = 'SQL'; stopped = ''; ok = $true; error = ''; total = $total; capped = $false; days = $AlarmDays; rows = @($out | Where-Object { $_ }); samples = @() }
+    return @{ source = 'SQL'; stopped = ''; ok = $true; error = ''; total = $total; capped = $false; days = $AlarmDays; historyDays = $historyDays; rows = @($out | Where-Object { $_ }); samples = @() }
 }
 
 function ConvertTo-LrRuleRows($Rows, [hashtable]$Map) {
@@ -2821,6 +2828,15 @@ else {
         Write-Warn 'Raw data saved in the data folder of this run. It holds details of this deployment - keep it private.'
     }
 }
+
+# Use the alarm history that actually exists (alarm retention), so 'No alarm on record' and 'Gone quiet' mean what they say
+$historyDays = Get-Field $alarmData 'historyDays'
+if ($historyDays -and [int]$historyDays -lt ($AlarmDays - 1)) {
+    $AlarmDays = [math]::Max(1, [int]$historyDays)
+    Add-DataNote "Alarm history only goes back $AlarmDays days (the alarm retention), so 'No alarm on record' means no alarm in those $AlarmDays days."
+}
+if ($AlarmDays -le $StaleDays) { Add-DataNote "Alarm history covers $AlarmDays days, no more than the $StaleDays-day active window, so no rule can show as gone quiet. Lower -StaleDays to measure it." }
+else { Write-Info "Active: an alarm in the last $StaleDays days. Gone quiet: last alarm $StaleDays-$AlarmDays days ago. No alarm on record: none in $AlarmDays days." }
 
 if (-not $alarmData.total -and -not @($alarmData.rows | Where-Object { $_ }).Count) { Add-DataNote "No AI Engine alarms were found for the last $AlarmDays days, so no rule can show as validated." }
 
