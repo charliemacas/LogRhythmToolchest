@@ -73,11 +73,53 @@
 .PARAMETER ListSectors
     List the sector names and exit.
 
+.PARAMETER NoOpen
+    Don't open File Explorer at the run folder when the reports are ready. Explorer only opens when the script is
+    run by hand: never with -NonInteractive, as a service or scheduled task with no desktop, or when emailing.
+
+.PARAMETER SmtpServer
+    Email the HTML report and Word briefing through this SMTP server when the run finishes. Needs -MailFrom and -MailTo.
+
+.PARAMETER SmtpPort
+    SMTP port. Default: 25. Use 587 with -SmtpUseSsl for STARTTLS. Port 465 (implicit TLS) is not supported.
+
+.PARAMETER SmtpUseSsl
+    Use STARTTLS.
+
+.PARAMETER SmtpCredentialFile
+    Encrypted credential file for an SMTP server that needs a login. Create it with -SaveSmtpCredential, as the
+    same Windows account and on the same computer that will run the job. Leave it out for an anonymous relay.
+
+.PARAMETER SaveSmtpCredential
+    Ask for the SMTP user name and password, save them encrypted to -SmtpCredentialFile, and exit.
+
+.PARAMETER MailFrom
+    Sender address.
+
+.PARAMETER MailTo
+    Recipients. Separate several with commas.
+
+.PARAMETER MailCc
+    Copy recipients. Separate several with commas.
+
+.PARAMETER MailSubject
+    Subject line. Template tokens such as %%DEPLOYMENT%% and %%VALIDATED_SCORE%% are filled in. Default: the
+    deployment, the validated-only score and the date.
+
+.PARAMETER MailTemplateFile
+    HTML file to use as the email body instead of the built-in template. See the README for the tokens.
+
+.PARAMETER MailPickupFolder
+    Write the email as an .eml file to this folder instead of sending it, to preview the template. Open the file in Outlook.
+
 .EXAMPLE
     .\LogRhythmOutcomesNavigator.ps1 -SkipCertificateCheck -Deployment "Contoso" -Sector "Financial services"
 
 .EXAMPLE
     .\LogRhythmOutcomesNavigator.ps1 -SqlUser sa -NoSurface -Deployment "Contoso"
+
+.EXAMPLE
+    .\LogRhythmOutcomesNavigator.ps1 -NoSurface -Deployment "Contoso" -SmtpServer smtp.contoso.com -MailFrom siem@contoso.com -MailTo "soc@contoso.com,ciso@contoso.com"
 #>
 [CmdletBinding()]
 param(
@@ -100,7 +142,19 @@ param(
     [switch]$SaveRaw,
     [string]$FromRaw = '',
     [string]$OutputRoot = '',
-    [switch]$ListSectors
+    [switch]$ListSectors,
+    [switch]$NoOpen,
+    [string]$SmtpServer = '',
+    [ValidateRange(1, 65535)][int]$SmtpPort = 25,
+    [switch]$SmtpUseSsl,
+    [string]$SmtpCredentialFile = '',
+    [switch]$SaveSmtpCredential,
+    [string]$MailFrom = '',
+    [string[]]$MailTo = @(),
+    [string[]]$MailCc = @(),
+    [string]$MailSubject = '',
+    [string]$MailTemplateFile = '',
+    [string]$MailPickupFolder = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -109,7 +163,7 @@ trap {
     Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
     exit 1
 }
-$script:Version = '1.0.3'
+$script:Version = '1.0.4'
 # A partial paste would otherwise run part of the script
 if (-not $MyInvocation.MyCommand.ScriptBlock.ToString().TrimEnd().EndsWith('# END OF SCRIPT')) {
     Write-Host '[ERROR] This script is incomplete, so the paste was probably cut short. Copy the whole file again.' -ForegroundColor Red
@@ -2275,9 +2329,123 @@ function Write-Warn([string]$Message) { Write-Host "[WARN] $Message" -Foreground
 $script:DataNotes = New-Object System.Collections.Generic.List[string]
 function Add-DataNote([string]$Message) { $script:DataNotes.Add($Message); Write-Warn $Message }
 
+# =================================================================== Email
+function Send-LrReportMail([string]$Subject, [string]$BodyHtml, [string[]]$Attachments, $Credential) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $message = New-Object System.Net.Mail.MailMessage
+    $client = New-Object System.Net.Mail.SmtpClient
+    try {
+        $message.From = New-Object System.Net.Mail.MailAddress $MailFrom
+        foreach ($a in $MailTo) { $message.To.Add($a) }
+        foreach ($a in $MailCc) { $message.CC.Add($a) }
+        $message.Subject = $Subject
+        $message.SubjectEncoding = [Text.Encoding]::UTF8
+        $message.IsBodyHtml = $true
+        $message.Body = $BodyHtml
+        $message.BodyEncoding = [Text.Encoding]::UTF8
+        $message.BodyTransferEncoding = [Net.Mime.TransferEncoding]::QuotedPrintable
+        foreach ($f in $Attachments) { $message.Attachments.Add((New-Object System.Net.Mail.Attachment $f)) }
+        if ($MailPickupFolder) {
+            New-Item -ItemType Directory -Force -Path $MailPickupFolder | Out-Null
+            $client.DeliveryMethod = [System.Net.Mail.SmtpDeliveryMethod]::SpecifiedPickupDirectory
+            $client.PickupDirectoryLocation = (Resolve-Path $MailPickupFolder).Path
+        }
+        else {
+            $client.Host = $SmtpServer
+            $client.Port = $SmtpPort
+            $client.EnableSsl = [bool]$SmtpUseSsl
+            $client.Timeout = 120000
+            if ($Credential) { $client.Credentials = $Credential.GetNetworkCredential() }
+        }
+        $client.Send($message)
+    }
+    finally { $message.Dispose(); $client.Dispose() }
+}
+
+# Built-in email body. Plain tables and inline styles, so it renders in Outlook. Tokens are listed in the README.
+function Get-DefaultMailTemplate {
+    return @'
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="margin:0;padding:0;background:#f3f4f6;font-family:Segoe UI,Arial,sans-serif;color:#1f2937">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6"><tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="640" cellpadding="0" cellspacing="0" style="max-width:640px;background:#ffffff;border:1px solid #e5e7eb">
+  <tr><td style="background:#0b1220;padding:20px 24px;border-bottom:4px solid #22c55e">
+    <div style="font-size:11px;letter-spacing:1px;color:#22c55e;font-weight:bold">LOGRHYTHM OUTCOMES NAVIGATOR</div>
+    <div style="font-size:20px;color:#ffffff;font-weight:bold;margin-top:4px">MITRE ATT&amp;CK coverage: %%DEPLOYMENT%%</div>
+    <div style="font-size:12px;color:#9ca3af;margin-top:4px">Generated %%GENERATED%% &bull; Sector: %%SECTOR%%</div>
+  </td></tr>
+  <tr><td style="padding:20px 24px 4px 24px">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+      <td width="50%" style="padding:0 6px 0 0" valign="top">
+        <div style="border:1px solid #e5e7eb;border-left:4px solid #22c55e;padding:12px 14px">
+          <div style="font-size:11px;color:#6b7280;font-weight:bold">COVERAGE SCORE (VALIDATED)</div>
+          <div style="font-size:30px;font-weight:bold;color:#111827">%%VALIDATED_SCORE%%<span style="font-size:13px;color:#6b7280"> / 100</span></div>
+          <div style="font-size:12px;color:#6b7280">%%VALIDATED_SCORE_DELTA%%</div>
+        </div>
+      </td>
+      <td width="50%" style="padding:0 0 0 6px" valign="top">
+        <div style="border:1px solid #e5e7eb;border-left:4px solid #3b82f6;padding:12px 14px">
+          <div style="font-size:11px;color:#6b7280;font-weight:bold">COVERAGE SCORE (ALL RULES)</div>
+          <div style="font-size:30px;font-weight:bold;color:#111827">%%COVERAGE_SCORE%%<span style="font-size:13px;color:#6b7280"> / 100</span></div>
+          <div style="font-size:12px;color:#6b7280">%%COVERAGE_SCORE_DELTA%%</div>
+        </div>
+      </td>
+    </tr></table>
+  </td></tr>
+  <tr><td style="padding:12px 24px 0 24px">
+    <table role="presentation" width="100%" cellpadding="6" cellspacing="0" style="font-size:13px;border-collapse:collapse">
+      <tr style="border-bottom:1px solid #e5e7eb"><td>Techniques validated (a rule raised an alarm in the last %%STALE_DAYS%% days)</td><td align="right"><b>%%VALIDATED_TECHNIQUES%% / %%TOTAL_TECHNIQUES%%</b> (%%VALIDATED_PCT%%%)</td></tr>
+      <tr style="border-bottom:1px solid #e5e7eb"><td>Techniques covered by any enabled rule</td><td align="right"><b>%%COVERED_TECHNIQUES%% / %%TOTAL_TECHNIQUES%%</b> (%%COVERED_PCT%%%)</td></tr>
+      <tr style="border-bottom:1px solid #e5e7eb"><td>Sub-techniques validated / covered</td><td align="right"><b>%%SUBS_VALIDATED%% / %%SUBS_COVERED%%</b> of %%SUBS_TOTAL%%</td></tr>
+      <tr style="border-bottom:1px solid #e5e7eb"><td>Enabled AI Engine rules</td><td align="right"><b>%%RULES_ENABLED%%</b></td></tr>
+      <tr style="border-bottom:1px solid #e5e7eb"><td>&nbsp;&nbsp;Raised an alarm in the last %%STALE_DAYS%% days</td><td align="right"><b>%%RULES_ACTIVE%%</b></td></tr>
+      <tr style="border-bottom:1px solid #e5e7eb"><td>&nbsp;&nbsp;Gone quiet</td><td align="right"><b>%%RULES_QUIET%%</b></td></tr>
+      <tr style="border-bottom:1px solid #e5e7eb"><td>&nbsp;&nbsp;No alarm on record</td><td align="right"><b>%%RULES_NO_ALARM%%</b></td></tr>
+      <tr><td>&nbsp;&nbsp;Alarming off</td><td align="right"><b>%%RULES_ALARMING_OFF%%</b></td></tr>
+    </table>
+  </td></tr>
+  <tr><td style="padding:16px 24px 0 24px;font-size:13px">
+    <div style="font-size:11px;color:#6b7280;font-weight:bold;margin-bottom:6px">CHANGES</div>
+    %%CHANGES%%
+  </td></tr>
+  <tr><td style="padding:16px 24px 20px 24px;font-size:13px">
+    <p style="margin:0">Attached: the interactive HTML report (open it in a browser) and the Word briefing.</p>
+    %%DATA_NOTES%%
+  </td></tr>
+  <tr><td style="padding:12px 24px;background:#f9fafb;border-top:1px solid #e5e7eb;font-size:11px;color:#9ca3af">
+    Sent automatically by LogRhythm Outcomes Navigator v%%VERSION%%. The attachments list detection rules and gaps: treat them as confidential.
+  </td></tr>
+</table>
+</td></tr></table>
+</body></html>
+'@
+}
+
 $attack = ConvertFrom-JsonText (Get-AssetText 'attack_data.json')
 
 if ($ListSectors) { $attack['sectors']; return }
+
+if ($SaveSmtpCredential) {
+    if (-not $SmtpCredentialFile) { throw 'Give -SmtpCredentialFile with the path to save the credential to.' }
+    $credential = Get-Credential -Message 'SMTP user name and password for the report email'
+    if (-not $credential) { throw 'No credential entered.' }
+    $credential | Export-Clixml -Path $SmtpCredentialFile
+    Write-Info "Saved, encrypted for $([Environment]::UserDomainName)\$([Environment]::UserName) on $env:COMPUTERNAME only: $SmtpCredentialFile"
+    return
+}
+$sendMail = [bool]($SmtpServer -or $MailPickupFolder)
+$mailCredential = $null
+if ($sendMail) {
+    $MailTo = @($MailTo | ForEach-Object { $_ -split '[,;]' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $MailCc = @($MailCc | ForEach-Object { $_ -split '[,;]' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if (-not $MailFrom -or -not $MailTo.Count) { throw 'Emailing the reports needs -MailFrom and -MailTo.' }
+    if ($MailTemplateFile -and -not (Test-Path $MailTemplateFile)) { throw "Mail template not found: $MailTemplateFile" }
+    if ($SmtpCredentialFile) {
+        try { $mailCredential = Import-Clixml -Path $SmtpCredentialFile }
+        catch { throw "Could not read $SmtpCredentialFile. It can only be read by the Windows account that created it, on the same computer: run -SaveSmtpCredential again as the account that runs this job. ($($_.Exception.Message))" }
+    }
+}
 $sectorName = ''
 if ($Sector) {
     $sectorName = @($attack['sectors'] | Where-Object { $_ -ieq $Sector.Trim() }) | Select-Object -First 1
@@ -3165,6 +3333,60 @@ if ($changes.Count) {
     Write-Host "[CHANGES] since $(Get-Field $prev 'generatedAt'):" -ForegroundColor Green
     $changes | Select-Object -First 15 | ForEach-Object { Write-Host " - $($_.change): $($_.item) ($($_.from) -> $($_.to))" }
     if ($changes.Count -gt 15) { Write-Host " ... and $($changes.Count - 15) more (see the HTML report)" }
+}
+
+# Open the run folder when someone ran this by hand (not for scheduled, non-interactive or emailed runs)
+$byHand = [Environment]::UserInteractive -and -not @([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^-noni' }).Count
+if (-not $NoOpen -and -not $sendMail -and $byHand) {
+    try { Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$outDir`"" } catch { Write-Warn "Could not open File Explorer: $($_.Exception.Message)" }
+}
+
+if ($sendMail) {
+    $enc = { param($v) [Net.WebUtility]::HtmlEncode([string]$v) }
+    $prevKpis = if ($prev) { Get-Field $prev 'kpis' } else { $null }
+    $deltaOf = {
+        param($key)
+        if (-not $prevKpis) { return '' }
+        $before = Get-Field $prevKpis $key
+        if ($null -eq $before) { return '' }
+        $d = [math]::Round([double]$kpis[$key] - [double]$before, 1)
+        if ($d -gt 0) { return "+$d vs last run" } elseif ($d -lt 0) { return "$d vs last run" } else { return 'no change vs last run' }
+    }
+    $changeHtml = if (-not $prev) { 'This is the first run for this deployment, so there is nothing to compare with yet.' }
+        elseif (-not @($changes).Count) { "No changes since the last run on $(& $enc (Get-Field $prev 'generatedAt'))." }
+        else {
+            $items = @($changes | Select-Object -First 10 | ForEach-Object { "<li>$(& $enc $_.change): $(& $enc $_.item) ($(& $enc $_.from) &rarr; $(& $enc $_.to))</li>" })
+            $more = if (@($changes).Count -gt 10) { "<li>... and $(@($changes).Count - 10) more in the HTML report</li>" } else { '' }
+            "$(@($changes).Count) changes since the last run on $(& $enc (Get-Field $prev 'generatedAt')):<ul style=`"margin:6px 0 0 0;padding-left:18px`">$($items -join '')$more</ul>"
+        }
+    $notesHtml = if ($script:DataNotes.Count) { '<p style="margin:16px 0 0 0;font-size:12px;color:#8a6d1a">' + ((@($script:DataNotes) | ForEach-Object { & $enc $_ }) -join '<br>') + '</p>' } else { '' }
+    $mailTokens = [ordered]@{
+        '%%DEPLOYMENT%%' = (& $enc $Deployment); '%%GENERATED%%' = (& $enc $generated); '%%VERSION%%' = $script:Version
+        '%%SECTOR%%' = (& $enc $(if ($sectorName) { $sectorName } else { 'All sectors' }))
+        '%%VALIDATED_SCORE%%' = $kpis.validatedScore; '%%VALIDATED_SCORE_DELTA%%' = (& $deltaOf 'validatedScore')
+        '%%COVERAGE_SCORE%%' = $kpis.coverageScore; '%%COVERAGE_SCORE_DELTA%%' = (& $deltaOf 'coverageScore')
+        '%%VALIDATED_PCT%%' = $kpis.validatedPct; '%%VALIDATED_TECHNIQUES%%' = $kpis.parentsValidated
+        '%%COVERED_PCT%%' = $kpis.parentsCoveredPct; '%%COVERED_TECHNIQUES%%' = $kpis.parentsCoveredInclSubs; '%%TOTAL_TECHNIQUES%%' = $kpis.parentsTotal
+        '%%SUBS_VALIDATED%%' = $kpis.subsValidated; '%%SUBS_COVERED%%' = $kpis.subsCovered; '%%SUBS_TOTAL%%' = $kpis.subsTotal
+        '%%RULES_ENABLED%%' = $kpis.enabledRules; '%%RULES_ACTIVE%%' = $kpis.rulesActive; '%%RULES_QUIET%%' = $kpis.rulesQuiet
+        '%%RULES_NO_ALARM%%' = $kpis.rulesNeverFired; '%%RULES_ALARMING_OFF%%' = $kpis.rulesUnknown; '%%STALE_DAYS%%' = $StaleDays
+        '%%CHANGES%%' = $changeHtml; '%%DATA_NOTES%%' = $notesHtml
+    }
+    $template = if ($MailTemplateFile) { [IO.File]::ReadAllText((Resolve-Path $MailTemplateFile)) } else { Get-DefaultMailTemplate }
+    $subjectText = if ($MailSubject) { $MailSubject } else { 'MITRE ATT&CK coverage: %%DEPLOYMENT%% - validated score %%VALIDATED_SCORE%%/100 - ' + $now.ToString('yyyy-MM-dd') }
+    foreach ($k in $mailTokens.Keys) { $template = $template.Replace($k, [string]$mailTokens[$k]); $subjectText = $subjectText.Replace($k, [Net.WebUtility]::HtmlDecode([string]$mailTokens[$k])) }
+    $attachments = @($htmlPath, $wordPath | Where-Object { $_ -and (Test-Path $_) })
+    $sizeMb = [math]::Round((($attachments | ForEach-Object { (Get-Item $_).Length } | Measure-Object -Sum).Sum) / 1MB, 1)
+    if ($sizeMb -gt 10) { Write-Warn "The attachments total $sizeMb MB. Some mail servers reject messages over 10 MB." }
+    try {
+        Send-LrReportMail -Subject $subjectText -BodyHtml $template -Attachments $attachments -Credential $mailCredential
+        if ($MailPickupFolder) { Write-Info "Email written to $MailPickupFolder (not sent)" }
+        else { Write-Info "Email sent to $($MailTo -join ', ')$(if ($MailCc.Count) { " (cc $($MailCc -join ', '))" }) with $($attachments.Count) attachments ($sizeMb MB)" }
+    }
+    catch {
+        $inner = $_.Exception; while ($inner.InnerException) { $inner = $inner.InnerException }
+        throw "The reports were written, but the email could not be sent through ${SmtpServer}:$SmtpPort. $($inner.Message)"
+    }
 }
 
 # END OF SCRIPT

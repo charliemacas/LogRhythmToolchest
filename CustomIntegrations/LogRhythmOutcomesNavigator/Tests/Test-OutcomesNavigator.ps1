@@ -91,7 +91,8 @@ function Assert-Equal($Name, $Expected, $Actual) {
 
 Write-Host "Running the script against the stand-in database ..."
 $out = Join-Path $work 'output'
-$log = & powershell -NoProfile -ExecutionPolicy Bypass -File $copy -NoSurface -Deployment 'Test' -Sector 'Financial services' -OutputRoot $out 2>&1 | ForEach-Object { "$_" }
+$mail = Join-Path $work 'mail'
+$log = & powershell -NoProfile -ExecutionPolicy Bypass -File $copy -NoSurface -Deployment 'Test' -Sector 'Financial services' -OutputRoot $out -NoOpen -MailPickupFolder $mail -MailFrom 'siem@example.com' -MailTo 'soc@example.com, ciso@example.com' 2>&1 | ForEach-Object { "$_" }
 $log | ForEach-Object { Write-Host "    $_" }
 Assert-Equal 'script exit code' 0 $LASTEXITCODE
 $run = Get-ChildItem (Join-Path $out 'Test') -Directory | Select-Object -First 1
@@ -142,6 +143,16 @@ try {
     Assert-Equal 'Word briefing has the sub-technique section' $true ($document.Contains('SUB-TECHNIQUE DEPTH'))
 }
 finally { $zip.Dispose() }
+
+$eml = @(Get-ChildItem $mail -Filter '*.eml')
+Assert-Equal 'one email written to the pickup folder' 1 $eml.Count
+if ($eml.Count) {
+    $mailText = [IO.File]::ReadAllText($eml[0].FullName)
+    Assert-Equal 'email has both recipients' $true ($mailText -match 'soc@example.com' -and $mailText -match 'ciso@example.com')
+    Assert-Equal 'email attaches the HTML report' $true ($mailText -match 'mitre_coverage_report_\d')
+    Assert-Equal 'email attaches the Word briefing' $true ($mailText -match 'mitre_coverage_briefing_\d')
+    Assert-Equal 'email template has no tokens left' 0 ([regex]::Matches($mailText, '%%[A-Z_]+%%').Count)
+}
 
 if ($KeepOutput) { Write-Host "Output kept in $work" } else { Remove-Item $work -Recurse -Force }
 if ($failures.Count) { Write-Host "$($failures.Count) check(s) failed." -ForegroundColor Red; exit 1 }

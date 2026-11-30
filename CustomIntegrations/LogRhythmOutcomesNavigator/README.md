@@ -71,6 +71,8 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 The reports are written to `output\<deployment>\<date and time>\` next to the script. That folder holds just the two files people read: the HTML report and the Word briefing. The HTML file is self-contained, so you can copy it to any computer and open it in a browser. Everything else (CSV files, the ATT&CK Navigator layer, `snapshot.json` for the **Changes** tab, `sql_schema.txt` and any `-SaveRaw` files) goes in a `data` subfolder. Leave `data` in place if you want the next run to show changes.
 
+When you run the script by hand, File Explorer opens at the run folder when it finishes. It doesn't open for scheduled, non-interactive or emailed runs, and `-NoOpen` turns it off.
+
 ---
 
 ## Naming rules for coverage
@@ -152,8 +154,65 @@ Each additional rule in the same state adds 5 points within the band. The Covera
 | `-SaveRaw` | | Also save the collected data in the run's `data` folder |
 | `-FromRaw <folder>` | | Rebuild the reports from a run saved with `-SaveRaw` (the run folder or its `data` folder) |
 | `-OutputRoot <folder>` | `output` | Where to write the reports |
+| `-NoOpen` | | Don't open File Explorer at the end |
+| `-SmtpServer`, `-SmtpPort`, `-SmtpUseSsl` | port 25 | Email the reports through this server. See [Email the reports](#email-the-reports) |
+| `-MailFrom`, `-MailTo`, `-MailCc` | | Sender and recipients. Separate several recipients with commas |
+| `-SmtpCredentialFile`, `-SaveSmtpCredential` | | Login for an SMTP server that needs one |
+| `-MailSubject`, `-MailTemplateFile` | built in | Your own subject line or email body |
+| `-MailPickupFolder <folder>` | | Write the email to a folder as an `.eml` file instead of sending it |
 
 To skip the API token prompt, for example in a scheduled task, set `LR_API_TOKEN`. Run the report weekly to get useful results in the **Changes** tab.
+
+---
+
+## Email the reports
+
+The script can email the HTML report and the Word briefing when it finishes, which suits a weekly scheduled task. Everything it needs, including the email template, is inside the script.
+
+```powershell
+.\LogRhythmOutcomesNavigator.ps1 -NoSurface -Deployment "Contoso" -Sector "Financial services" `
+    -SmtpServer smtp.contoso.com -MailFrom siem@contoso.com -MailTo "soc@contoso.com,ciso@contoso.com"
+```
+
+The email shows both Coverage Scores (validated only, and all rules), with the change since the last run. It also gives technique and sub-technique coverage, rule health, and what changed. Together, the two attachments are usually 1 to 3 MB.
+
+**Preview it first.** Add `-MailPickupFolder C:\Temp\mail` to write the email as an `.eml` file instead of sending it, then open that file in Outlook.
+
+**If the SMTP server needs a login**, save the credential once, as the Windows account that will run the job, on the same server:
+
+```powershell
+.\LogRhythmOutcomesNavigator.ps1 -SaveSmtpCredential -SmtpCredentialFile C:\LogRhythm\Scripts\smtp.cred
+```
+
+Then add `-SmtpCredentialFile C:\LogRhythm\Scripts\smtp.cred -SmtpPort 587 -SmtpUseSsl` to the command. The file is encrypted with Windows DPAPI, so only that account on that computer can read it. `-SmtpUseSsl` uses STARTTLS. Port 465, which uses implicit TLS, isn't supported, so use 587.
+
+**Your own template.** `-MailTemplateFile` takes an HTML file to use as the email body. These tokens are filled in, and you can use them in `-MailSubject` too:
+
+| Token | Value |
+|---|---|
+| `%%DEPLOYMENT%%`, `%%SECTOR%%`, `%%GENERATED%%`, `%%VERSION%%` | Run details |
+| `%%VALIDATED_SCORE%%`, `%%VALIDATED_SCORE_DELTA%%` | Coverage Score counting validated rules only, and the change since the last run |
+| `%%COVERAGE_SCORE%%`, `%%COVERAGE_SCORE_DELTA%%` | Coverage Score counting all rules, and the change |
+| `%%VALIDATED_TECHNIQUES%%`, `%%VALIDATED_PCT%%` | Techniques with a rule that raised an alarm in the last `%%STALE_DAYS%%` days |
+| `%%COVERED_TECHNIQUES%%`, `%%COVERED_PCT%%`, `%%TOTAL_TECHNIQUES%%` | Techniques with any enabled rule, out of the total |
+| `%%SUBS_VALIDATED%%`, `%%SUBS_COVERED%%`, `%%SUBS_TOTAL%%` | Sub-technique counts |
+| `%%RULES_ENABLED%%`, `%%RULES_ACTIVE%%`, `%%RULES_QUIET%%`, `%%RULES_NO_ALARM%%`, `%%RULES_ALARMING_OFF%%` | Rule health |
+| `%%CHANGES%%` | What changed since the last run, as HTML |
+| `%%DATA_NOTES%%` | Warnings about the data, as HTML |
+
+### Run it as a scheduled task
+
+Run the task as a Windows account with read access to both databases. The script then signs in to SQL with that account and never asks for a password. If the account can't be given database access, set `LR_SQL_PASSWORD` for it and add `-SqlUser`.
+
+```powershell
+$taskArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\LogRhythm\Scripts\Outcomes Navigator\LogRhythmOutcomesNavigator.ps1" ' +
+        '-NoSurface -Deployment "Contoso" -Sector "Financial services" -SmtpServer smtp.contoso.com -MailFrom siem@contoso.com -MailTo "soc@contoso.com"'
+$action  = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $taskArgs
+$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday -At 7am
+Register-ScheduledTask -TaskName 'LogRhythm Outcomes Navigator' -Action $action -Trigger $trigger -User 'DOMAIN\svc-account' -Password (Read-Host 'Password')
+```
+
+If the email can't be sent, the reports are still written, and the script exits with code 1 so the task shows as failed.
 
 ---
 
@@ -174,6 +233,8 @@ The reports list your rule names, log sources and detection gaps. Each SQL run a
 | `Alarm history could not be read` | Check `-SqlAlarmDatabase` and the login's access to it |
 | `The API refused the token (HTTP 401 or 403)` | Check the token, or use `-NoSurface` |
 | `Could not reach ...` | Check the API host and port. If the certificate is self-signed, add `-SkipCertificateCheck` |
+| `The reports were written, but the email could not be sent` | Check `-SmtpServer` and `-SmtpPort`, that this server may relay through it, and the login. Try `-MailPickupFolder` to check the email itself |
+| `Could not read ... smtp.cred` | The credential file was made by another account or on another computer. Run `-SaveSmtpCredential` again as the account that runs the job |
 | `This script is incomplete`, or a `missing the terminator` error | The paste was cut short. Copy the whole file again |
 | `The data embedded in this script is damaged` | The paste changed some of the text. Copy the whole file again |
 

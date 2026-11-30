@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.4 - 2026-11-30
+
+- **Email:** `-SmtpServer`, `-MailFrom` and `-MailTo` email the HTML report and Word briefing when the run finishes, with a built-in template showing both Coverage Scores, rule health and changes. Also adds `-MailTemplateFile` for your own body, `-SmtpCredentialFile` and `-SaveSmtpCredential` for servers that need a login, and `-MailPickupFolder` to preview the email as an `.eml` file. The README shows how to set this up as a scheduled task.
+- **File Explorer:** opens at the run folder when the script is run by hand. `-NoOpen` turns this off.
+
 ## 1.0.3 - 2026-11-30
 
 - **Validated or all coverage:** the matrix and the Coverage Score now count validated coverage only by default. Covered techniques without a recent alarm show as hatched tiles. The new **Include unvalidated coverage** switch counts every enabled, tagged rule, and the cards change to match. The Word briefing gives the validated-only score under the headline score, and `snapshot.json` records it as `validatedScore` for the Changes tab.
