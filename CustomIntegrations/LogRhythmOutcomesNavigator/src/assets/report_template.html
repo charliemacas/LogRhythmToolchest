@@ -144,6 +144,7 @@
   .lg-box.nocov { border: 1px dashed var(--tile-border); }
   .lg-box.plain { background: var(--tile); border: 1px solid var(--tile-border); }
   .lg-box.scored { background: var(--tile-scored); border: 1px solid var(--tile-scored); }
+  .lg-box.unproven, .tile.nocov.unproven { border: 1px dashed var(--tile-mid-border); background: repeating-linear-gradient(135deg, transparent 0 6px, var(--tile-low) 6px 8px); }
   .lg-line { width: 10px; height: 4px; display:inline-block; }
   .legendbar .sep { width: 1px; height: 18px; background: var(--line); }
   .toolbar { display:flex; justify-content:space-between; align-items:center; gap: 14px; margin: 0 0 14px; flex-wrap: wrap; }
@@ -385,7 +386,8 @@
         <strong>Coverage &amp; Score</strong>
         <span class="item"><i class="lg-box nocov"></i>No coverage</span>
         <span class="item"><i class="lg-box plain"></i>Via sub-technique</span>
-        <span class="item"><i class="lg-box scored"></i>Coverage</span>
+        <span class="item"><i class="lg-box scored"></i><span id="coverageLegend">Validated coverage</span></span>
+        <span class="item" id="unprovenLegend"><i class="lg-box unproven"></i>Rule exists, not yet validated (not counted)</span>
         <span class="sep"></span>
         <span class="item"><i class="lg-line" style="background:var(--band-zero)"></i>&le; 0</span>
         <span class="item"><i class="lg-line" style="background:var(--band-low)"></i>1-49 Unvalidated</span>
@@ -402,6 +404,7 @@
           <button class="btn btn-outline" onclick="expandAll(false)">Collapse all</button>
         </div>
         <div class="group">
+          <label class="switch" id="allCovSwitch"><input type="checkbox" id="allCov" onchange="renderMatrix()"><span class="knob"></span>Include unvalidated coverage</label>
           <label class="switch"><input type="checkbox" id="rollup" checked onchange="renderMatrix()"><span class="knob"></span>Count sub-technique coverage</label>
           <label class="switch"><input type="checkbox" id="showNone" checked onchange="renderMatrix()"><span class="knob"></span>Show uncovered techniques</label>
           <label class="switch"><input type="checkbox" id="showHidden" onchange="FILTER.showHidden = this.checked; saveFilter(); renderMatrix()"><span class="knob"></span>Show hidden techniques</label>
@@ -569,6 +572,14 @@ function view(t) {
   return rollup() ? {status: t.rolled, score: t.rolledScore, viaSub: t.viaSub}
                   : {status: t.status, score: t.score, viaSub: false};
 }
+function allCov() { return document.getElementById('allCov').checked; }
+// What the matrix and the score count: by default only validated coverage; with the switch on, every covered technique.
+// Other tabs keep the real status, because they already separate validated from unproven coverage.
+function mview(t) {
+  const v = view(t);
+  if (allCov() || v.status === 'validated' || v.status === 'none') return v;
+  return {status: 'none', score: 0, viaSub: false, unproven: v.status};
+}
 function lookup(ci, ti, si) {
   const t = MATRIX[ci].techs[ti];
   return si === undefined || si === null || si < 0 ? t : t.subs[si];
@@ -581,14 +592,14 @@ function threatBadge(t) {
   return n ? `<span class="threat" title="Used by ${n} threat group${n === 1 ? '' : 's'} known to target ${escHtml(FILTER.sector)}">&#9679; ${n}</span>` : '';
 }
 function tileHtml(t, key, isSub) {
-  const v = view(t);
+  const v = mview(t);
   const band = v.score >= 75 ? 'band-high' : v.score >= 50 ? 'band-mid' : 'band-low';
   const hidden = isSub ? '' : hiddenReason(t);
-  const cls = (v.status === 'none' ? 'nocov' : v.viaSub ? 'plain' : band)
+  const cls = (v.status === 'none' ? 'nocov' + (v.unproven ? ' unproven' : '') : v.viaSub ? 'plain' : band)
     + (hidden ? ' hiddentile' : '') + (dimmed(t, isSub) ? ' dim' : '');
   const showNone = document.getElementById('showNone').checked;
   const subs = isSub ? [] : t.subs.filter(s => platformOk(s));
-  const shownSubs = subs.filter(s => showNone || s.status !== 'none');
+  const shownSubs = subs.filter(s => showNone || mview(s).status !== 'none');
   const open = !isSub && expanded.has(key) && shownSubs.length;   // per tile: a technique can sit under several tactics
   const handle = !isSub && subs.length
     ? `<div class="expander" data-expand="${key}" title="${open ? 'Hide' : 'Show'} ${subs.length} sub-techniques">${open ? '&#9650;' : '&#9660;'} ${subs.length}</div>` : '';
@@ -598,7 +609,7 @@ function tileHtml(t, key, isSub) {
     + `${v.status === 'none' ? '' : barHtml(v.score)}</div>${handle}</div>`;
   if (open) {
     html += '<div class="subs">' + t.subs.map((s, si) =>
-      (platformOk(s) && (showNone || s.status !== 'none')) ? tileHtml(s, key + ':' + si, true) : '').join('') + '</div>';
+      (platformOk(s) && (showNone || mview(s).status !== 'none')) ? tileHtml(s, key + ':' + si, true) : '').join('') + '</div>';
   }
   return html;
 }
@@ -608,16 +619,18 @@ function renderMatrix() {
   const showNone = document.getElementById('showNone').checked;
   document.getElementById('matrix').innerHTML = MATRIX.map((col, ci) => {
     const scoped = col.techs.filter(inScope);
-    const covered = scoped.filter(t => view(t).status !== 'none').length;
+    const covered = scoped.filter(t => mview(t).status !== 'none').length;
     let html = `<div class="col"><div class="tcode">${escHtml(col.id)}</div>`
-      + `<h3>${escHtml(col.name)}<small>${scoped.length} Techniques &bull; ${covered} covered</small></h3>`;
+      + `<h3>${escHtml(col.name)}<small>${scoped.length} Techniques &bull; ${covered} ${allCov() ? 'covered' : 'validated'}</small></h3>`;
     col.techs.forEach((t, ti) => {
-      if ((!inScope(t) && !FILTER.showHidden) || (!showNone && view(t).status === 'none')) return;
+      if ((!inScope(t) && !FILTER.showHidden) || (!showNone && mview(t).status === 'none')) return;
       html += tileHtml(t, ci + ':' + ti, false);
     });
     return html + '</div>';
   }).join('');
   document.getElementById('threatLegend').style.display = FILTER.sector ? '' : 'none';
+  document.getElementById('unprovenLegend').style.display = allCov() ? 'none' : '';
+  document.getElementById('coverageLegend').textContent = allCov() ? 'Coverage (all rules)' : 'Validated coverage';
   document.getElementById('showHidden').checked = FILTER.showHidden;
   renderCards();
   renderFilterBar();
@@ -628,7 +641,7 @@ function renderMatrix() {
 // Open the tiles whose sub-techniques have coverage, so sub-technique detail shows without clicking
 function expandCovered() {
   expanded.clear();
-  MATRIX.forEach((col, ci) => col.techs.forEach((t, ti) => { if (t.subs.some(s => s.status !== 'none')) expanded.add(ci + ':' + ti); }));
+  MATRIX.forEach((col, ci) => col.techs.forEach((t, ti) => { if (t.subs.some(s => mview(s).status !== 'none')) expanded.add(ci + ':' + ti); }));
   renderMatrix();
 }
 function expandAll(on) {
@@ -657,7 +670,7 @@ function renderCards() {
   let sum = 0, covered = 0, direct = 0, validated = 0, subsTotal = 0, subsCovered = 0, subsValidated = 0;
   parents.forEach(t => {
     const v = view(t);
-    sum += v.score;
+    sum += mview(t).score;
     if (v.status !== 'none') covered++;
     if (v.status === 'validated') validated++;
     if (t.status !== 'none') direct++;
@@ -667,9 +680,26 @@ function renderCards() {
   const score = n ? Math.round(sum / n) : 0;
   lastScore = {sum, techniques: n, score};
   const scope = filtersActive() ? 'in-scope ' : '';
+  const help = `<a href="#" class="helplink" onclick="openScoreHelp(); return false;">How was this calculated?</a>`;
+  if (!allCov()) {
+    document.getElementById('coverageCards').innerHTML =
+        card('MITRE ATT&CK Coverage Score', score,
+          `Validated rules only &bull; average of ${n} ${scope}technique scores &bull; ${help}`,
+          'score', deltaText(score, 'validatedScore'), score, ICON.bigShield + score)
+      + card('Validated coverage', pct(validated, n).toFixed(1) + '%',
+          `${validated}/${n} ${scope}techniques have a rule that raised an alarm in the last ${STALE_DAYS} days`, 'good',
+          deltaText(pct(validated, n), 'validatedPct', ' pts'), pct(validated, n))
+      + card('Not yet validated', String(covered - validated),
+          `more ${scope}techniques have a rule with no recent alarm. Switch on <b>Include unvalidated coverage</b> to count them (${pct(covered, n).toFixed(1)}% covered in total)`, '',
+          '', undefined)
+      + card('Sub-techniques validated', pct(subsValidated, subsTotal).toFixed(1) + '%',
+          `${subsValidated}/${subsTotal} ${scope}sub-techniques have a rule that raised an alarm &bull; ${subsCovered} have a rule`, '',
+          deltaText(pct(subsValidated, subsTotal), 'subsValidatedPct', ' pts'), pct(subsValidated, subsTotal));
+    return;
+  }
   document.getElementById('coverageCards').innerHTML =
       card('MITRE ATT&CK Coverage Score', score,
-        `Average of ${n} ${scope}technique scores &bull; <a href="#" class="helplink" onclick="openScoreHelp(); return false;">How was this calculated?</a>`,
+        `All rules, including unvalidated &bull; average of ${n} ${scope}technique scores &bull; ${help}`,
         'score', deltaText(score, 'coverageScore'), score, ICON.bigShield + score)
     + card('Parent techniques covered', pct(covered, n).toFixed(1) + '%',
         `${covered}/${n} ${scope}incl. via sub-techniques &bull; ${direct} mapped directly`, '',
@@ -1521,7 +1551,9 @@ function openScoreHelp() {
     + `</tbody></table>`
     + `<h4>How each technique is scored</h4>`
     + `<p class="desc" style="margin-top:0">A rule maps to a technique when its name contains the technique ID. The score then reflects whether those rules `
-    + `have raised alarms. Alarms are the firing evidence available through the API, so a rule with alarming switched off counts as unvalidated.</p>`
+    + `have raised alarms. Alarms are the firing evidence LogRhythm keeps, so a rule with alarming switched off counts as unvalidated.</p>`
+    + (allCov() ? `<p class="note">"Include unvalidated coverage" is on, so quiet and unvalidated techniques count with the scores below.</p>`
+                : `<p class="note">Showing validated coverage only, so quiet and unvalidated techniques score 0. Switch on "Include unvalidated coverage" to count them with the scores below.</p>`)
     + `<table class="factors"><thead><tr><th>Technique state</th><th>Score</th></tr></thead><tbody>`
     + `<tr><td><span class="tag s-validated">Validated</span> a mapped rule raised an alarm in the last ${STALE_DAYS} days</td><td>75 - 100</td></tr>`
     + `<tr><td><span class="tag s-quiet">Quiet</span> mapped rules raised alarms before, but not recently</td><td>50 - 74</td></tr>`
@@ -1629,6 +1661,8 @@ function toggleTheme() {
   renderThemeButton();
 }
 renderThemeButton();
+document.getElementById('allCovSwitch').title = `Off: only techniques with a rule that raised an alarm in the last ${STALE_DAYS} days count. `
+  + 'On: every enabled, tagged rule counts, including quiet rules and rules with no alarm on record.';
 
 MATRIX.forEach((col, ci) => col.techs.forEach((t, ti) => { if (t.subs.some(s => s.status !== 'none')) expanded.add(ci + ':' + ti); }));
 renderMatrix();

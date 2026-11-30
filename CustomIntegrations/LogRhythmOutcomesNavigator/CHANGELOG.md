@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.3 - 2026-11-30
+
+- **Validated or all coverage:** the matrix and the Coverage Score now count validated coverage only by default. Covered techniques without a recent alarm show as hatched tiles. The new **Include unvalidated coverage** switch counts every enabled, tagged rule, and the cards change to match. The Word briefing gives the validated-only score under the headline score, and `snapshot.json` records it as `validatedScore` for the Changes tab.
+
 ## 1.0.2 - 2026-11-30
 
 - **Tidier output:** each run folder now holds only the HTML report and the Word briefing. CSV files, the ATT&CK Navigator layer, `snapshot.json`, `sql_schema.txt` and `-SaveRaw` files go in a `data` subfolder. The **Changes** tab still finds runs made by earlier versions.

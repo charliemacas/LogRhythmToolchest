@@ -251,7 +251,8 @@ function Build-LrWordReport([string]$Path, [hashtable]$Ctx) {
     $right = (New-TextPara 'POSTURE' @{ size = 7; colour = $muted; bold = $true; font = $script:W.SansBold; spacing = 0.6 } @{ after = 2 }) +
              (New-TextPara $rating @{ size = 16; colour = $ratingColour; font = $script:W.SansBold } @{ after = 6; line = 1.0 }) +
              (New-Gauge $score 4.35) +
-             (New-TextPara 'Average technique score across all ATT&CK techniques. Scores reward detections with evidence that they fire, not just a mapping.' @{ size = 7.5; colour = $muted } @{ after = 0; before = 6 })
+             (New-TextPara 'Average technique score across all ATT&CK techniques. Scores reward detections with evidence that they fire, not just a mapping.' @{ size = 7.5; colour = $muted } @{ after = 0; before = 6 }) +
+             (New-Para ((New-Run 'Counting validated detections only: ' @{ size = 7.5; colour = $muted }) + (New-Run "$([int]$k.validatedScore) / 100" @{ size = 7.5; bold = $true })) @{ after = 0; before = 2 })
     & $add (New-Table @(2.3, 4.77) @(New-Row @(
         (New-Cell 2.3 $left @{ fill = $script:W.Panel; borders = @{ left = @($script:W.Green, 18) }; margins = @(160, 160, 200, 200) }),
         (New-Cell 4.77 $right @{ fill = $script:W.Panel; margins = @(160, 160, 200, 200) })

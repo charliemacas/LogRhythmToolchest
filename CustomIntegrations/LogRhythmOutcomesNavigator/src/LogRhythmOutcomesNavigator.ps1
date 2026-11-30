@@ -109,7 +109,7 @@ trap {
     Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
     exit 1
 }
-$script:Version = '1.0.2'
+$script:Version = '1.0.3'
 . (Join-Path $PSScriptRoot 'LrCommon.ps1')
 . (Join-Path $PSScriptRoot 'LrWordReport.ps1')
 
@@ -743,8 +743,8 @@ foreach ($p in $parents) {
         if ($s.status -eq 'validated') { $subValidated++ }
     }
 }
-$scoreSum = 0
-foreach ($p in $parents) { $scoreSum += $p.rolledScore }
+$scoreSum = 0; $validatedScoreSum = 0
+foreach ($p in $parents) { $scoreSum += $p.rolledScore; if ($p.rolled -eq 'validated') { $validatedScoreSum += $p.rolledScore } }
 $countRules = { param($st) @($rules | Where-Object { $_.status -eq $st }).Count }
 $issueCount = { param($pattern) @($rules | Where-Object { @($_.issues | Where-Object { $_ -match $pattern }).Count -gt 0 }).Count }
 $tagged = @($enabledRules | Where-Object { $_.techniques.Count -gt 0 })
@@ -763,6 +763,7 @@ $kpis = [ordered]@{
     retiredTags = (& $issueCount '^Retired'); badTags = (& $issueCount '^(Unknown|Incomplete|Unreadable|Deprecated)')
     coverageScore = $(if ($parents.Count) { [int][math]::Round($scoreSum / $parents.Count) } else { 0 })
     coverageScoreSum = $scoreSum; coverageScoreTechniques = $parents.Count
+    validatedScore = $(if ($parents.Count) { [int][math]::Round($validatedScoreSum / $parents.Count) } else { 0 })
     alarmsRead = $alarmData.total
 }
 

@@ -124,10 +124,12 @@ Assert-Equal 'sub-techniques covered' 5 $kpis.subsCovered
 Assert-Equal 'sub-techniques validated' 3 $kpis.subsValidated
 Assert-Equal 'techniques covered only via a sub-technique' 3 $kpis.parentsViaSubOnly
 Assert-Equal 'rules tagged at sub-technique level' 4 $kpis.subTechniqueTags
+Assert-Equal 'validated-only score is above 0 and below the all-rules score' $true ($kpis.validatedScore -gt 0 -and $kpis.validatedScore -lt $kpis.coverageScore)
 
 $html = Get-Content (Get-ChildItem $run.FullName -Filter '*.html').FullName -Raw
 Assert-Equal 'no template placeholders left' 0 ([regex]::Matches($html, '%%[A-Z_]+%%').Count)
 Assert-Equal 'Focus tab has the sub-technique gaps panel' $true ($html.Contains('function deepenPanel'))
+Assert-Equal 'matrix has the Include unvalidated coverage switch, off by default' $true ($html.Contains('<input type="checkbox" id="allCov" onchange'))
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $docx = (Get-ChildItem $run.FullName -Filter '*.docx').FullName

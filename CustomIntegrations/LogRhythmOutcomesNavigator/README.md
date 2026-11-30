@@ -119,6 +119,12 @@ A rule is judged by the alarms it raised, because the alarm history is the firin
 | **Alarming off** | Has no linked alarm rule, so firing can't be checked | Unvalidated, 20-49 |
 | **Disabled** | Not active in the EMDB, or past its expiration date | Not counted |
 
+### Validated coverage, or all coverage
+
+By default the matrix and the Coverage Score count **validated coverage only**: techniques with a rule that raised an alarm in the last 90 days. Those detections are proven to work. Techniques whose rules have gone quiet or have no alarm on record show as hatched tiles and score 0.
+
+Switch on **Include unvalidated coverage** above the matrix to count every enabled, tagged rule, as the scores in the table above. The cards change to match. The Word briefing gives both scores.
+
 Each additional rule in the same state adds 5 points within the band. The Coverage Score is the average across all parent techniques, and a parent takes the best score of its own rules and its sub-techniques' rules.
 
 **Limits to keep in mind:**
