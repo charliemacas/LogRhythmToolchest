@@ -2642,7 +2642,7 @@ else {
         Write-TextFile (& $rawFile 'rules') (ConvertTo-JsonText $collected)
         Write-TextFile (& $rawFile 'alarms') (ConvertTo-JsonText $alarmData)
         if ($logSources) { Write-TextFile (& $rawFile 'logsources') (ConvertTo-JsonText $logSources) }
-        Write-Warn 'Raw data saved in the run's data folder. It holds details of this deployment - keep it private.'
+        Write-Warn 'Raw data saved in the data folder of this run. It holds details of this deployment - keep it private.'
     }
 }
 
