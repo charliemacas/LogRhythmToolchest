@@ -1,0 +1,1003 @@
+<#
+.SYNOPSIS
+    LogRhythm Outcomes Navigator: MITRE ATT&CK coverage for LogRhythm SIEM, from technique IDs in AI Engine rule names.
+
+.DESCRIPTION
+    Reads AI Engine rules and their alarm history from the LogRhythm databases (SELECT statements only), finds
+    technique and sub-technique IDs such as T1078 and T1078.004 in the rule names, and writes an interactive HTML
+    report, a Word briefing and CSV files. Log source health comes from the Admin API (GET requests only).
+    Needs Windows PowerShell 5.1. Nothing needs installing, and Office is not needed.
+
+    SQL uses your Windows login unless -SqlUser is given. The API token for log sources is read from the
+    LR_API_TOKEN environment variable, or asked for when the script starts. Neither is written to disk.
+
+.PARAMETER SqlServer
+    SQL Server holding the LogRhythm databases. Default: localhost.
+
+.PARAMETER SqlDatabase
+    Database holding the AIERule table. Default: LogRhythmEMDB.
+
+.PARAMETER SqlAlarmDatabase
+    Database holding alarm history. Default: LogRhythm_Alarms.
+
+.PARAMETER SqlUser
+    SQL login to use, for example sa. By default your Windows login is used. The password is read from
+    LR_SQL_PASSWORD, or asked for.
+
+.PARAMETER PMHost
+    Host name or IP address of the Platform Manager, for the Admin API. Default: localhost.
+
+.PARAMETER Port
+    API gateway port. Default: 8501.
+
+.PARAMETER BaseUrl
+    Full base URL of the API gateway, for example https://pm.example.local:8501. Overrides -PMHost and -Port.
+
+.PARAMETER SkipCertificateCheck
+    Accept the Platform Manager's certificate even if it is self-signed (common on LogRhythm deployments).
+
+.PARAMETER Deployment
+    Name for this deployment, shown in the reports and used for the output folder. Default: the computer name.
+
+.PARAMETER Sector
+    Sector for threat prioritisation, for example "Financial services". Run with -ListSectors to see the options.
+
+.PARAMETER StaleDays
+    A rule counts as active if it raised an alarm in this many days. Default: 90.
+
+.PARAMETER AlarmDays
+    How far back to read alarms. A rule with no alarm in this period is shown as having no alarm on record. Default: 365.
+
+.PARAMETER SilentDays
+    A log source counts as stopped if its last log is older than this. Default: 7.
+
+.PARAMETER NoWord
+    Skip the Word briefing.
+
+.PARAMETER NoSurface
+    Skip log sources (the Attack Surface tab). No API token is needed then.
+
+.PARAMETER NoCompare
+    Do not compare with the previous run.
+
+.PARAMETER SaveRaw
+    Also save the collected data in the run folder, for troubleshooting or for -FromRaw. Treat these files as confidential.
+
+.PARAMETER FromRaw
+    Rebuild the reports from a run folder saved with -SaveRaw, without connecting to SQL or the API.
+
+.PARAMETER OutputRoot
+    Folder for the reports. Default: an output folder next to this script.
+
+.PARAMETER ListSectors
+    List the sector names and exit.
+
+.EXAMPLE
+    .\LogRhythmOutcomesNavigator.ps1 -SkipCertificateCheck -Deployment "Contoso" -Sector "Financial services"
+
+.EXAMPLE
+    .\LogRhythmOutcomesNavigator.ps1 -SqlUser sa -NoSurface -Deployment "Contoso"
+#>
+[CmdletBinding()]
+param(
+    [string]$SqlServer = 'localhost',
+    [string]$SqlDatabase = 'LogRhythmEMDB',
+    [string]$SqlAlarmDatabase = 'LogRhythm_Alarms',
+    [string]$SqlUser = '',
+    [string]$PMHost = 'localhost',
+    [int]$Port = 8501,
+    [string]$BaseUrl = '',
+    [switch]$SkipCertificateCheck,
+    [string]$Deployment = $env:COMPUTERNAME,
+    [string]$Sector = '',
+    [ValidateRange(1, 3650)][int]$StaleDays = 90,
+    [ValidateRange(1, 3650)][int]$AlarmDays = 365,
+    [ValidateRange(1, 3650)][int]$SilentDays = 7,
+    [switch]$NoWord,
+    [switch]$NoSurface,
+    [switch]$NoCompare,
+    [switch]$SaveRaw,
+    [string]$FromRaw = '',
+    [string]$OutputRoot = '',
+    [switch]$ListSectors
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+trap {
+    Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
+}
+$script:Version = '1.0.0'
+. (Join-Path $PSScriptRoot 'LrCommon.ps1')
+. (Join-Path $PSScriptRoot 'LrWordReport.ps1')
+
+function Write-Info([string]$Message) { Write-Host "[INFO] $Message" -ForegroundColor Green }
+function Write-Warn([string]$Message) { Write-Host "[WARN] $Message" -ForegroundColor Yellow }
+$script:DataNotes = New-Object System.Collections.Generic.List[string]
+function Add-DataNote([string]$Message) { $script:DataNotes.Add($Message); Write-Warn $Message }
+
+$attack = ConvertFrom-JsonText (Get-AssetText 'attack_data.json')
+
+if ($ListSectors) { $attack['sectors']; return }
+$sectorName = ''
+if ($Sector) {
+    $sectorName = @($attack['sectors'] | Where-Object { $_ -ieq $Sector.Trim() }) | Select-Object -First 1
+    if (-not $sectorName) { throw "Unknown sector '$Sector'. Options: $($attack['sectors'] -join ', ')" }
+}
+if ($AlarmDays -lt $StaleDays) { throw "-AlarmDays ($AlarmDays) must not be smaller than -StaleDays ($StaleDays)." }
+
+$now = (Get-Date).ToUniversalTime()
+$generated = $now.ToString('yyyy-MM-dd HH:mm:ssZ')
+$stamp = $now.ToString('yyyyMMdd_HHmmss') + 'Z'
+if (-not $OutputRoot) { $OutputRoot = Join-Path $(if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }) 'output' }
+$safeDeployment = ($Deployment -replace '[^A-Za-z0-9._-]+', '_').Trim('_')
+if (-not $safeDeployment) { $safeDeployment = 'LogRhythm' }
+$deploymentRoot = Join-Path $OutputRoot $safeDeployment
+$outDir = Join-Path $deploymentRoot $stamp
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+function ConvertTo-UtcDate($Value) {
+    if ($null -eq $Value -or "$Value" -eq '') { return $null }
+    if ($Value -is [datetime]) { $d = $Value.ToUniversalTime() }
+    else {
+        $d = [datetime]::MinValue
+        $styles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+        if (-not [datetime]::TryParse([string]$Value, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$d)) { return $null }
+    }
+    if ($d.Year -lt 1990) { return $null }     # 0001-01-01 and similar mean "never"
+    return $d
+}
+function Format-UtcDate($Date) { if ($Date) { return $Date.ToString('yyyy-MM-dd HH:mm:ssZ') } return '' }
+function Get-DaysSince($Date) { if ($Date) { return [int][math]::Max(0, [math]::Floor(($now - $Date).TotalDays)) } return $null }
+
+function Get-Field($Row, [string]$Name) {
+    if ($Row -isnot [System.Collections.IDictionary]) { return $null }
+    $value = $Row[$Name]
+    if ($null -ne $value) { return $value }
+    foreach ($k in $Row.Keys) { if ($k -ieq $Name) { return $Row[$k] } }
+    return $null
+}
+function Get-Pct([double]$Part, [double]$Total) { if ($Total -gt 0) { return [math]::Round($Part / $Total * 100, 1) } return 0 }
+
+$tagPattern = [regex]'(?i)(?<![A-Za-z0-9])T(\d{4,5})(?:\.(\d{1,3}))?(?![0-9])'
+
+# =================================================================== Admin API, for log sources (GET only)
+$script:ApiHeaders = $null
+function Initialize-Api {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    if ($SkipCertificateCheck) {
+        if (-not ('LrMitreTrustAllCerts' -as [type])) {
+            Add-Type -TypeDefinition @"
+using System.Net;
+using System.Security.Cryptography.X509Certificates;
+public class LrMitreTrustAllCerts : ICertificatePolicy {
+    public bool CheckValidationResult(ServicePoint sp, X509Certificate cert, WebRequest req, int problem) { return true; }
+}
+"@
+        }
+        [Net.ServicePointManager]::CertificatePolicy = New-Object LrMitreTrustAllCerts
+    }
+    if (-not $script:BaseUrlValue) { $script:BaseUrlValue = "https://${PMHost}:$Port" }
+    $token = $env:LR_API_TOKEN
+    if (-not $token) {
+        $secure = Read-Host 'LogRhythm API token' -AsSecureString
+        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+        try { $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+    }
+    if (-not $token) { throw 'No API token provided. Set LR_API_TOKEN or paste a token when asked, or use -NoSurface to skip log sources.' }
+    $script:ApiHeaders = @{ Authorization = "Bearer $token"; Accept = 'application/json' }
+}
+$script:BaseUrlValue = $BaseUrl.TrimEnd('/')
+
+function Invoke-LrGet([string]$Path) {
+    $url = $script:BaseUrlValue + $Path
+    for ($attempt = 1; ; $attempt++) {
+        $status = 0
+        $body = ''
+        try {
+            $resp = Invoke-WebRequest -Uri $url -Headers $script:ApiHeaders -Method Get -UseBasicParsing -TimeoutSec 180
+            $status = [int]$resp.StatusCode
+            # RawContentStream: Content decodes as ISO-8859-1 when the server names no charset, which mangles rule names
+            $body = [Text.Encoding]::UTF8.GetString($resp.RawContentStream.ToArray())
+        }
+        catch {
+            $body = $_.Exception.Message
+            $r = $_.Exception.Response
+            if ($r) {
+                $status = [int]$r.StatusCode
+                try {
+                    $reader = New-Object IO.StreamReader($r.GetResponseStream())
+                    $body = $reader.ReadToEnd()
+                    $reader.Close()
+                }
+                catch { }
+            }
+        }
+        if ($status -in 429, 502, 503, 504 -and $attempt -le 3) { Start-Sleep -Seconds ([math]::Pow(2, $attempt)); continue }
+        if ($status -eq 401 -or $status -eq 403) {
+            throw "The API refused the token (HTTP $status) for $Path. It must be valid and belong to a Global Admin or Restricted Admin. In the Client Console: Deployment Manager > Third Party Applications."
+        }
+        if ($status -eq 0) {
+            throw "Could not reach $url : $body`nCheck the host and port (8501). If the certificate is self-signed, add -SkipCertificateCheck."
+        }
+        return @{ Status = $status; Ok = ($status -ge 200 -and $status -lt 300); Body = $body }
+    }
+}
+
+function Get-RowsFromBody($Parsed) {
+    if ($null -eq $Parsed) { return , @() }
+    if ($Parsed -is [System.Collections.IDictionary]) {
+        foreach ($key in 'data', 'alarmsSearchDetails', 'alarmSearchDetails', 'items') {
+            $v = Get-Field $Parsed $key
+            if ($null -ne $v) { return , @($v) }
+        }
+        return , @()
+    }
+    return , @($Parsed)
+}
+
+# Pages through a list endpoint and calls OnPage with each page's new rows; OnPage returns $false to stop.
+# The offset parameter counts records on some LogRhythm endpoints and pages on others, and a server may return fewer
+# rows than asked for. So paging ends on an empty page or a page with nothing new, and the first step works out which.
+function Invoke-LrPaged([string]$Path, [int]$Count, [string]$IdField, [scriptblock]$OnPage) {
+    $sep = if ($Path.Contains('?')) { '&' } else { '?' }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    $offset = 0
+    $byPage = $null
+    $stopped = ''
+    while ($true) {
+        $r = Invoke-LrGet "$Path${sep}offset=$offset&count=$Count"
+        if (-not $r.Ok) { return @{ Ok = $false; Status = $r.Status; Error = $r.Body; Offset = $offset } }
+        $rows = Get-RowsFromBody (ConvertFrom-JsonText $r.Body)
+        if ($rows.Count -eq 0) { break }
+        $new = New-Object System.Collections.Generic.List[object]
+        foreach ($row in $rows) { if ($seen.Add([string](Get-Field $row $IdField))) { $new.Add($row) } }
+        if ($new.Count -eq 0) {
+            if ($rows.Count -ge $Count) { $stopped = "offset $offset repeated rows already read" }
+            break
+        }
+        if ((& $OnPage $new) -eq $false) { break }
+        if ($null -eq $byPage) {
+            if ($rows.Count -lt 2) { break }
+            $second = Invoke-LrGet "$Path${sep}offset=1&count=$Count"
+            if (-not $second.Ok) {
+                if ($rows.Count -ge $Count) { $stopped = "offset=1 returned HTTP $($second.Status)" }
+                break
+            }
+            $rows2 = Get-RowsFromBody (ConvertFrom-JsonText $second.Body)
+            if ($rows2.Count -eq 0) {
+                if ($rows.Count -ge $Count) { $stopped = 'offset=1 returned nothing after a full first page' }
+                break
+            }
+            $overlap = 0
+            foreach ($row in $rows2) { if ($seen.Contains([string](Get-Field $row $IdField))) { $overlap++ } }
+            if ($overlap -eq $rows2.Count) {
+                if ($rows.Count -ge $Count) { $stopped = 'offset=1 returned only rows already read' }
+                break
+            }
+            # Counting records, offset=1 overlaps the first page almost entirely. Counting pages, it doesn't overlap at all.
+            $byPage = $overlap -lt ($rows2.Count / 2)
+        }
+        if ($byPage) { $offset += 1 } else { $offset += $rows.Count }
+    }
+    return @{ Ok = $true; Stopped = $stopped }
+}
+
+# =================================================================== Collection
+# =================================================================== SQL (SELECT statements only)
+function Invoke-SqlRows($Connection, [string]$Query) {
+    $command = $Connection.CreateCommand()
+    $command.CommandText = $Query
+    $command.CommandTimeout = 120
+    $reader = $command.ExecuteReader()
+    $result = New-Object System.Collections.Generic.List[object]
+    try {
+        while ($reader.Read()) {
+            $row = @{}
+            for ($i = 0; $i -lt $reader.FieldCount; $i++) { $row[$reader.GetName($i)] = $(if ($reader.IsDBNull($i)) { $null } else { $reader.GetValue($i) }) }
+            $result.Add($row)
+        }
+    }
+    finally { $reader.Dispose() }
+    return , $result.ToArray()
+}
+
+function Find-SqlColumn($Columns, [string[]]$Names) {
+    foreach ($n in $Names) { foreach ($c in $Columns) { if ($c -ieq $n) { return $c } } }
+    return ''
+}
+
+# The meaning of a status value depends on its column. Anything not understood returns '' and counts as enabled.
+function Convert-SqlRuleStatus([string]$Column, $Value) {
+    if ($null -eq $Value -or -not $Column) { return '' }
+    if ($Value -is [bool]) { return $(if ($Value) { 'enabled' } else { 'disabled' }) }
+    if ($Value -is [string]) {
+        $v = $Value.Trim().ToLowerInvariant()
+        if ($v -in 'enabled', 'active', 'production', 'true', '1') { return 'enabled' }
+        if ($v -in 'disabled', 'inactive', 'retired', 'deleted', 'false', '0') { return 'disabled' }
+        if ($v -in 'learning', 'suspended', 'paused') { return $v }
+        return ''
+    }
+    if ($Column -match 'Enabled') { return $(if ([int]$Value -ne 0) { 'enabled' } else { 'disabled' }) }
+    if ($Column -match 'RecordStatus') { return $(if ([int]$Value -eq 1) { 'enabled' } else { 'disabled' }) }
+    return ''
+}
+
+# Alarm counts per alarm rule, from the alarm database. The rule link makes this exact, and it needs no paging.
+function Get-SqlAlarmSummary {
+    $since = $now.AddDays(-$AlarmDays).ToString('yyyy-MM-ddTHH:mm:ss')
+    $db = '[' + $SqlAlarmDatabase.Replace(']', ']]') + ']'
+    $connection = New-LrSqlConnection
+    try {
+        $columns = Invoke-SqlRows $connection "SELECT COLUMN_NAME, DATA_TYPE FROM $db.INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = 'Alarm' ORDER BY ORDINAL_POSITION"
+        $names = @($columns | ForEach-Object { [string]$_['COLUMN_NAME'] })
+        Add-Content -Path (Join-Path $outDir 'sql_schema.txt') -Encoding UTF8 -Value @($columns | ForEach-Object { "$SqlAlarmDatabase.dbo.Alarm.$($_['COLUMN_NAME']) ($($_['DATA_TYPE']))" })
+        $ruleColumn = Find-SqlColumn $names 'AlarmRuleID'
+        $dateColumn = Find-SqlColumn $names 'AlarmDate', 'DateInserted', 'AlarmDateTime'
+        if (-not $ruleColumn -or -not $dateColumn) { throw "dbo.Alarm in $SqlAlarmDatabase does not have the expected columns. Columns: $($names -join ', ')" }
+        # NOLOCK, so that this read never blocks alarm processing
+        $rows = Invoke-SqlRows $connection "SELECT [$ruleColumn] AS RuleKey, COUNT_BIG(*) AS Alarms, MAX([$dateColumn]) AS LastAlarm FROM $db.[dbo].[Alarm] WITH (NOLOCK) WHERE [$dateColumn] >= '$since' GROUP BY [$ruleColumn]"
+    }
+    finally { $connection.Dispose() }
+    $total = [long]0
+    $out = foreach ($row in $rows) {
+        $name = $script:SqlAlarmRuleNames[[string]$row['RuleKey']]
+        if (-not $name) { continue }
+        $total += [long]$row['Alarms']
+        @{ key = (Get-AlarmName $name); name = $name; count = [int]$row['Alarms']; last = (Format-UtcDate (ConvertTo-UtcDate $row['LastAlarm'])) }
+    }
+    return @{ source = 'SQL'; stopped = ''; ok = $true; error = ''; total = $total; capped = $false; days = $AlarmDays; rows = @($out | Where-Object { $_ }); samples = @() }
+}
+
+function ConvertTo-LrRuleRows($Rows, [hashtable]$Map) {
+    $out = foreach ($row in $Rows) {
+        $alarm = $null
+        if ($Map.alarm -and $null -ne $row[$Map.alarm]) {
+            $raw = $row[$Map.alarm]
+            if ($raw -is [bool]) { $alarm = $raw }
+            elseif ($raw -is [string]) {
+                $text = $raw.Trim().ToLowerInvariant()
+                if ($text -in 'true', '1', 'enabled', 'on') { $alarm = $true } elseif ($text -in 'false', '0', 'disabled', 'off') { $alarm = $false }
+            }
+            elseif ($raw -in 0, 1) { $alarm = [int]$raw -eq 1 }
+        }
+        # With no linked alarm rule, a rule has nothing to raise an alarm with
+        if ($null -eq $alarm -and -not $Map.alarm -and $Map.alarmRule -and ($null -eq $row[$Map.alarmRule] -or $row[$Map.alarmRule] -eq 0)) { $alarm = $false }
+        @{
+            ruleName = [string]$row[$Map.name]; ruleId = $(if ($Map.id) { $row[$Map.id] } else { $null })
+            ruleStatus = (Convert-SqlRuleStatus $Map.status $(if ($Map.status) { $row[$Map.status] } else { $null })); alarmStatus = $alarm
+            ruleGroup = $(if ($Map.group) { [string]$row[$Map.group] } else { '' })
+            activationDate = $(if ($Map.activation) { $row[$Map.activation] } else { $null }); expirationDate = $(if ($Map.expiration) { $row[$Map.expiration] } else { $null })
+        }
+    }
+    return , @($out | Where-Object { $_ })
+}
+
+function New-LrSqlConnection {
+    Add-Type -AssemblyName System.Data
+    $builder = New-Object System.Data.SqlClient.SqlConnectionStringBuilder
+    $builder['Data Source'] = $SqlServer
+    $builder['Initial Catalog'] = $SqlDatabase
+    $builder['Application Name'] = 'LrMitreReport'
+    $builder['Connect Timeout'] = 15
+    $builder['TrustServerCertificate'] = $true
+    if ($SqlUser) {
+        $password = $env:LR_SQL_PASSWORD
+        if (-not $password) {
+            $secure = Read-Host "SQL password for $SqlUser" -AsSecureString
+            $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+            try { $password = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+            finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+        }
+        $builder['User ID'] = $SqlUser
+        $builder['Password'] = $password
+    }
+    else { $builder['Integrated Security'] = $true }
+    $connection = New-Object System.Data.SqlClient.SqlConnection $builder.ConnectionString
+    try { $connection.Open() }
+    catch { throw "Could not connect to SQL Server '$SqlServer', database '$SqlDatabase': $($_.Exception.Message) Run as a Windows user with read access to the database, or use -SqlUser." }
+    return $connection
+}
+
+$script:SqlAlarmRuleNames = @{}
+
+function Get-SqlAieRules {
+    $connection = New-LrSqlConnection
+    try {
+        $schema = Invoke-SqlRows $connection "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME LIKE '%AIE%' OR TABLE_NAME LIKE '%Alarm%' ORDER BY TABLE_NAME, ORDINAL_POSITION"
+        # Names only, no rule content. Shows how AI Engine rules relate to servers and alarms on this version.
+        Write-TextFile (Join-Path $outDir 'sql_schema.txt') ((@($schema | ForEach-Object { "$($_['TABLE_SCHEMA']).$($_['TABLE_NAME']).$($_['COLUMN_NAME']) ($($_['DATA_TYPE']))" }) -join "`r`n") + "`r`n")
+        $columns = @($schema | Where-Object { $_['TABLE_SCHEMA'] -ieq 'dbo' -and $_['TABLE_NAME'] -ieq 'AIERule' } | ForEach-Object { [string]$_['COLUMN_NAME'] })
+        if (-not $columns.Count) { throw "Table dbo.AIERule was not found in database '$SqlDatabase', or this login cannot read it." }
+        Write-Info "dbo.AIERule columns: $($columns -join ', ')"
+        $map = @{
+            name = (Find-SqlColumn $columns 'Name', 'RuleName', 'AIERuleName', 'FullName')
+            id = (Find-SqlColumn $columns 'AIERuleID', 'RuleID', 'ID')
+            status = (Find-SqlColumn $columns 'Enabled', 'IsEnabled', 'RuleStatus', 'Status', 'RecordStatus', 'RecordStatusCode')
+            alarm = (Find-SqlColumn $columns 'AlarmEnabled', 'IsAlarmEnabled', 'AlarmStatus', 'IsAlarmOn', 'Alarming')
+            group = (Find-SqlColumn $columns 'RuleGroup', 'RuleGroupName', 'GroupName')
+            activation = (Find-SqlColumn $columns 'ActivationDate', 'DateActivated')
+            expiration = (Find-SqlColumn $columns 'ExpirationDate', 'DateExpired')
+            alarmRule = (Find-SqlColumn $columns 'AlarmRuleID')
+        }
+        if (-not $map.name) { throw "Could not tell which dbo.AIERule column holds the rule name. Columns: $($columns -join ', ')" }
+        $wanted = @($map.Values | Where-Object { $_ } | Sort-Object -Unique | ForEach-Object { '[' + $_.Replace(']', ']]') + ']' })
+        $rows = Invoke-SqlRows $connection "SELECT $($wanted -join ', ') FROM [dbo].[AIERule]"
+    }
+    finally { $connection.Dispose() }
+    $converted = ConvertTo-LrRuleRows $rows $map
+    if ($map.alarmRule) {
+        foreach ($row in $rows) {
+            $link = $row[$map.alarmRule]
+            if ($null -ne $link -and $link -ne 0) { $script:SqlAlarmRuleNames[[string]$link] = [string]$row[$map.name] }
+        }
+    }
+    $statusNote = if ($map.status) { "Status comes from the $($map.status) column." } else { 'No status column was recognised, so every rule counts as enabled.' }
+    Add-DataNote "AI Engine rules were read from the database table dbo.AIERule, which may include rules not deployed to an AI Engine server, so coverage could be overstated. $statusNote"
+    Write-Info "$($converted.Count) rules read from SQL. Column details saved to sql_schema.txt"
+    if (-not $converted.Count) { Add-DataNote "The table dbo.AIERule returned no rules, so this report shows no coverage." }
+    if (-not $map.alarmRule) { throw "dbo.AIERule has no AlarmRuleID column, so alarms cannot be linked to rules. Columns: $($columns -join ', ')" }
+    return @{ rules = $converted; stats = @(); engines = @() }
+}
+
+function Get-AlarmName([string]$Name) { return ([regex]::Replace($Name, '^\s*AIE\s*:\s*', '', 'IgnoreCase') -replace '\s+', ' ').Trim().ToLowerInvariant() }
+
+function Get-LogSources {
+    $sourceList = New-Object System.Collections.Generic.List[object]
+    $res = Invoke-LrPaged "/lr-admin-api/logsources/?recordStatus=active" 1000 'id' {
+        param($page)
+        foreach ($row in $page) {
+            $sourceList.Add(@{
+                name = [string](Get-Field $row 'name'); type = [string](Get-Field (Get-Field $row 'logSourceType') 'name')
+                entity = [string](Get-Field (Get-Field $row 'entity') 'name'); host = [string](Get-Field (Get-Field $row 'host') 'name')
+                status = [string](Get-Field $row 'status'); maxLogDate = [string](Get-Field $row 'maxLogDate')
+            })
+        }
+        $true
+    }
+    if (-not $res.Ok) { return @{ ok = $false; error = "HTTP $($res.Status)"; rows = @() } }
+    return @{ ok = $true; error = ''; rows = $sourceList.ToArray() }
+}
+
+$rawFile = { param($name) Join-Path $(if ($FromRaw) { $FromRaw } else { $outDir }) "raw_$name.json" }
+if ($FromRaw) {
+    Write-Info "Rebuilding from saved data in $FromRaw"
+    $collected = ConvertFrom-JsonText (Read-TextFile (& $rawFile 'rules'))
+    $alarmData = ConvertFrom-JsonText (Read-TextFile (& $rawFile 'alarms'))
+    $logSources = $null
+    if (Test-Path (& $rawFile 'logsources')) { $logSources = ConvertFrom-JsonText (Read-TextFile (& $rawFile 'logsources')) }
+}
+else {
+    Write-Info "Reading AI Engine rules from SQL ($SqlServer, $SqlDatabase)"
+    $collected = Get-SqlAieRules
+    Write-Info "Reading alarm history for the last $AlarmDays days from SQL ($SqlAlarmDatabase) ..."
+    try { $alarmData = Get-SqlAlarmSummary }
+    catch { throw "Alarm history could not be read from $SqlAlarmDatabase. $($_.Exception.Message)" }
+    Write-Info "$($alarmData.total) AI Engine alarms counted, across $(@($alarmData.rows).Count) rules"
+    $logSources = $null
+    if (-not $NoSurface) {
+        Initialize-Api
+        Write-Info "Reading log sources from $($script:BaseUrlValue) (GET requests only) ..."
+        $logSources = Get-LogSources
+        Write-Info "$($logSources.rows.Count) log sources"
+    }
+    if ($SaveRaw) {
+        Write-TextFile (& $rawFile 'rules') (ConvertTo-JsonText $collected)
+        Write-TextFile (& $rawFile 'alarms') (ConvertTo-JsonText $alarmData)
+        if ($logSources) { Write-TextFile (& $rawFile 'logsources') (ConvertTo-JsonText $logSources) }
+        Write-Warn 'Raw data saved in the run folder. It holds details of this deployment - keep it private.'
+    }
+}
+
+if (-not $alarmData.total -and -not @($alarmData.rows | Where-Object { $_ }).Count) { Add-DataNote "No AI Engine alarms were found for the last $AlarmDays days, so no rule can show as validated." }
+
+# =================================================================== ATT&CK lookups
+$techById = @{}
+$subsByParent = @{}
+foreach ($t in $attack['techniques']) {
+    $techById[$t['id']] = $t
+    if ($t['isSub']) {
+        if (-not $subsByParent.ContainsKey($t['parent'])) { $subsByParent[$t['parent']] = New-Object System.Collections.Generic.List[object] }
+        $subsByParent[$t['parent']].Add($t)
+    }
+}
+$retiredIds = $attack['retired']
+$deprecatedIds = @{}
+foreach ($d in $attack['deprecated']) { $deprecatedIds[$d] = $true }
+$groupIndexByTech = @{}
+for ($g = 0; $g -lt $attack['groups'].Count; $g++) {
+    foreach ($tid in $attack['groups'][$g]['techniques']) {
+        if (-not $groupIndexByTech.ContainsKey($tid)) { $groupIndexByTech[$tid] = New-Object System.Collections.Generic.List[int] }
+        $groupIndexByTech[$tid].Add($g)
+    }
+}
+foreach ($tid in @($groupIndexByTech.Keys)) { $groupIndexByTech[$tid] = $groupIndexByTech[$tid].ToArray() }
+
+# =================================================================== Rule name tags -> techniques
+function Resolve-RuleTags([string]$Name) {
+    $ids = New-Object System.Collections.Generic.List[string]
+    $issues = New-Object System.Collections.Generic.List[string]
+    foreach ($m in $tagPattern.Matches($Name)) {
+        $raw = $m.Value.ToUpperInvariant()
+        $parent = 'T' + $m.Groups[1].Value
+        $sub = $m.Groups[2].Value
+        if ($parent.Length -ne 5) { $issues.Add("Unreadable tag $raw"); continue }
+        $id = $parent
+        if ($sub.Length -eq 3) { $id = "$parent.$sub" }
+        elseif ($sub) { $issues.Add("Incomplete tag $raw, counted as $parent") }
+        if ($retiredIds.ContainsKey($id)) {
+            $issues.Add("Retired tag $id, now $($retiredIds[$id])")
+            $id = $retiredIds[$id]
+        }
+        elseif ($deprecatedIds.ContainsKey($id)) { $issues.Add("Deprecated tag $id, not counted"); continue }
+        elseif (-not $techById.ContainsKey($id)) {
+            if ($sub.Length -eq 3 -and $techById.ContainsKey($parent)) { $issues.Add("Unknown tag $id, counted as $parent"); $id = $parent }
+            else { $issues.Add("Unknown tag $id, not counted"); continue }
+        }
+        if (-not $ids.Contains($id)) { $ids.Add($id) }
+    }
+    return @{ ids = $ids.ToArray(); issues = $issues.ToArray() }
+}
+
+# =================================================================== One record per rule
+$statusRank = @{ enabled = 6; learning = 5; '_varies' = 4; suspended = 3; paused = 2; disabled = 1 }
+$rulesByKey = [ordered]@{}   # one record per rule
+foreach ($row in $collected.rules) {
+    $name = [string](Get-Field $row 'ruleName')
+    if (-not $name) { continue }
+    $ruleId = Get-Field $row 'ruleId'
+    $key = if ($null -ne $ruleId) { "id$ruleId" } else { 'name' + (Get-AlarmName $name) }
+    $status = ([string](Get-Field $row 'ruleStatus')).ToLowerInvariant()
+    if (-not $rulesByKey.Contains($key)) {
+        $rulesByKey[$key] = @{
+            key = $key; ruleId = $ruleId; name = $name; ruleStatus = $status; alarmOn = (Get-Field $row 'alarmStatus')
+            group = [string](Get-Field $row 'ruleGroup'); priority = [string](Get-Field $row 'runtimePriority')
+            activation = (ConvertTo-UtcDate (Get-Field $row 'activationDate')); expiration = (ConvertTo-UtcDate (Get-Field $row 'expirationDate'))
+
+        }
+    }
+    $r = $rulesByKey[$key]
+    if (($statusRank[$status] + 0) -gt ($statusRank[$r.ruleStatus] + 0)) { $r.ruleStatus = $status }
+    if ((Get-Field $row 'alarmStatus') -eq $true) { $r.alarmOn = $true }
+}
+$alarmByKey = @{}
+foreach ($a in $alarmData.rows) { $alarmByKey[$a.key] = $a }
+$matchedAlarmKeys = @{}
+
+$rules = New-Object System.Collections.Generic.List[object]
+foreach ($r in $rulesByKey.Values) {
+    $st = $r.ruleStatus
+    $tags = Resolve-RuleTags $r.name
+    $issues = New-Object System.Collections.Generic.List[string]
+    foreach ($i in $tags.issues) { $issues.Add($i) }
+    $enabled = $st -in '', 'enabled', 'learning', '_varies'
+    if ($enabled -and $r.expiration -and $r.expiration -lt $now) { $enabled = $false; $issues.Add('Expired') }
+    $alarmKey = Get-AlarmName $r.name
+    $alarm = $alarmByKey[$alarmKey]
+    if ($alarm) { $matchedAlarmKeys[$alarmKey] = $true }
+    $last = if ($alarm) { ConvertTo-UtcDate $alarm.last } else { $null }
+    $days = Get-DaysSince $last
+    if (-not $enabled) { $status = if ($st -in 'suspended', 'paused') { 'Suspended' } else { 'Disabled' } }
+    elseif ($last -and $days -le $StaleDays) { $status = 'Active' }
+    elseif ($last) { $status = 'Quiet' }
+    elseif ($r.alarmOn -eq $false) { $status = 'Unknown' }
+    else { $status = 'NeverFired' }
+    if ($enabled -and $tags.ids.Count -eq 0 -and $tags.issues.Count -eq 0) { $issues.Add('No technique ID') }
+    $times = if ($alarm) { [int]$alarm.count } else { 0 }
+    $rules.Add(@{
+        key = $r.key; ruleId = $r.ruleId; name = $r.name; status = $status; enabled = $enabled; ruleStatus = $st
+        learning = ($st -eq 'learning'); alarmOn = $r.alarmOn; last = (Format-UtcDate $last); days = $days; times = $times
+        perDay = $(if ($times) { [math]::Round($times / $AlarmDays, 3) } else { $null })
+        activation = (Format-UtcDate $r.activation); age = (Get-DaysSince $r.activation); expires = (Format-UtcDate $r.expiration)
+        group = $r.group; priority = $r.priority
+        techniques = $tags.ids; issues = $issues.ToArray()
+    })
+}
+$enabledRules = @($rules | Where-Object { $_.enabled })
+Write-Info "$($rules.Count) rules, $($enabledRules.Count) enabled, $(@($enabledRules | Where-Object { $_.techniques.Count }).Count) with a technique ID"
+
+$unmatchedAie = @($alarmData.rows | Where-Object { -not $matchedAlarmKeys.ContainsKey($_.key) -and $_.name -match '^\s*AIE\s*:' })
+if ($unmatchedAie.Count) {
+    Add-DataNote ("AI Engine alarm names with no matching rule name: $($unmatchedAie.Count). Those alarms were not counted (often deleted or renamed rules). Examples: " + (@($unmatchedAie | Select-Object -First 3 | ForEach-Object { $_.name }) -join '; '))
+}
+
+# =================================================================== Technique status and score
+$scoreBands = @{ validated = @(75, 100); quiet = @(50, 74); unvalidated = @(20, 49) }
+$statusRankT = @{ none = 0; unvalidated = 1; quiet = 2; validated = 3 }
+$ruleToTech = @{ Active = 'validated'; Quiet = 'quiet'; NeverFired = 'unvalidated'; Unknown = 'unvalidated' }
+$statusLabel = @{ validated = 'Validated'; quiet = 'Quiet'; unvalidated = 'Unvalidated'; none = 'Not covered' }
+
+function Get-TechScore([string]$Status, $RuleStatuses) {
+    if (-not $scoreBands.ContainsKey($Status)) { return 0 }
+    $band = $scoreBands[$Status]
+    $n = @($RuleStatuses | Where-Object { $ruleToTech[$_] -eq $Status }).Count
+    return [math]::Min($band[1], $band[0] + ([math]::Max($n, 1) - 1) * 5)
+}
+
+$rulesByTech = @{}
+foreach ($r in $enabledRules) {
+    foreach ($id in $r.techniques) {
+        if (-not $rulesByTech.ContainsKey($id)) { $rulesByTech[$id] = New-Object System.Collections.Generic.List[object] }
+        $rulesByTech[$id].Add($r)
+    }
+}
+# Plain arrays from here on: in PowerShell 5.1, @($list) fails on a generic list that holds hashtables
+foreach ($id in @($rulesByTech.Keys)) { $rulesByTech[$id] = $rulesByTech[$id].ToArray() }
+function Get-RuleView($List) {
+    $out = @(foreach ($x in @($List)) { if ($x) { [ordered]@{ name = $x.name; status = $x.status; last = $x.last } } })
+    return , $out
+}
+function Get-BestStatus($List) {
+    $best = 'none'
+    foreach ($x in @($List)) {
+        if (-not $x) { continue }
+        $s = $ruleToTech[$x.status]
+        if ($statusRankT[$s] -gt $statusRankT[$best]) { $best = $s }
+    }
+    return $best
+}
+
+$columns = [ordered]@{}
+foreach ($t in $attack['tactics']) { $columns[$t['short']] = [ordered]@{ id = $t['id']; name = $t['name']; techs = New-Object System.Collections.Generic.List[object] } }
+$parentRecords = [ordered]@{}
+$techSnapshot = [ordered]@{}
+foreach ($t in $attack['techniques']) {
+    if ($t['isSub']) { continue }
+    $id = $t['id']
+    $direct = $rulesByTech[$id]
+    $status = Get-BestStatus $direct
+    $rolled = $status
+    $viaSub = $false
+    $subViews = New-Object System.Collections.Generic.List[object]
+    $grp = New-Object 'System.Collections.Generic.HashSet[int]'
+    if ($groupIndexByTech.ContainsKey($id)) { foreach ($g in $groupIndexByTech[$id]) { [void]$grp.Add($g) } }
+    $allRolled = @{}
+    foreach ($x in @($direct)) { if ($x) { $allRolled[$x.key] = $x.status } }
+    $subList = if ($subsByParent.ContainsKey($id)) { @($subsByParent[$id] | Sort-Object { $_['id'] }) } else { @() }
+    foreach ($s in $subList) {
+        $sid = $s['id']
+        $subRules = $rulesByTech[$sid]
+        $subStatus = Get-BestStatus $subRules
+        $subGroups = @(if ($groupIndexByTech.ContainsKey($sid)) { $groupIndexByTech[$sid] })
+        foreach ($g in $subGroups) { [void]$grp.Add($g) }
+        foreach ($x in @($subRules)) { if ($x) { $allRolled[$x.key] = $x.status } }
+        if ($statusRankT[$subStatus] -gt $statusRankT[$rolled]) { $rolled = $subStatus; $viaSub = $status -eq 'none' }
+        $subViews.Add([ordered]@{
+            id = $sid; name = $s['name']; fullName = "$($t['name']): $($s['name'])"; link = $s['link']; desc = $s['desc']
+            status = $subStatus; score = (Get-TechScore $subStatus @(@($subRules) | Where-Object { $_ } | ForEach-Object { $_.status }))
+            rules = (Get-RuleView $subRules); plat = @($s['plat']); grp = $subGroups
+        })
+        $techSnapshot[$sid] = @{ name = "$($t['name']): $($s['name'])"; status = $subStatus }
+    }
+    $rec = [ordered]@{
+        id = $id; name = $t['name']; link = $t['link']; desc = $t['desc']; status = $status; rolled = $rolled; viaSub = $viaSub
+        score = (Get-TechScore $status @(@($direct) | Where-Object { $_ } | ForEach-Object { $_.status }))
+        rolledScore = (Get-TechScore $rolled @($allRolled.Values))
+        rules = (Get-RuleView $direct); subs = $subViews.ToArray(); plat = @($t['plat']); grp = @($grp | Sort-Object)
+    }
+    $parentRecords[$id] = $rec
+    $techSnapshot[$id] = @{ name = $t['name']; status = $status }
+    foreach ($short in $t['tactics']) { if ($columns.Contains($short)) { $columns[$short].techs.Add($rec) } }
+}
+$matrix = New-Object System.Collections.Generic.List[object]
+foreach ($c in $columns.Values) {
+    if ($c.techs.Count -eq 0) { continue }
+    # Like the Outcomes Navigator: covered techniques first (highest score first), then the rest A-Z
+    $sorted = @($c.techs | Sort-Object @{ Expression = { $_.rolledScore }; Descending = $true }, @{ Expression = { $_.name.ToLowerInvariant() } })
+    $matrix.Add([ordered]@{ id = $c.id; name = $c.name; techs = $sorted })
+}
+
+# =================================================================== Attack surface
+$surface = $null
+$surfaceError = ''
+if ($logSources -and $logSources.ok) {
+    $types = @{}
+    foreach ($ls in $logSources.rows) {
+        $typeName = if ($ls.type) { $ls.type } else { '(no log source type)' }
+        if (-not $types.ContainsKey($typeName)) {
+            $types[$typeName] = @{ product = $typeName; total = 0; receiving = 0; silent = 0; never = 0; last = $null; entities = @{}; sources = New-Object System.Collections.Generic.List[object] }
+        }
+        $b = $types[$typeName]
+        $last = ConvertTo-UtcDate $ls.maxLogDate
+        $days = Get-DaysSince $last
+        $state = if (-not $last) { 'Never logged' } elseif ($days -le $SilentDays) { 'Sending' } else { 'Stopped' }
+        $b.total++
+        if ($state -eq 'Sending') { $b.receiving++ } elseif ($state -eq 'Stopped') { $b.silent++ } else { $b.never++ }
+        if ($last -and (-not $b.last -or $last -gt $b.last)) { $b.last = $last }
+        if ($ls.entity) { $b.entities[$ls.entity] = $true }
+        $b.sources.Add([ordered]@{ name = $ls.name; host = $ls.host; entity = $ls.entity; status = $ls.status; last = (Format-UtcDate $last); days = $days; state = $state })
+    }
+    $products = foreach ($b in $types.Values) {
+        $state = if ($b.total -eq $b.never) { 'Never logged' } elseif ($b.receiving -eq 0) { 'Gone dark' } elseif ($b.silent -gt 0) { 'Partly silent' } else { 'Receiving' }
+        [ordered]@{
+            product = $b.product; status = $state; total = $b.total; receiving = $b.receiving; silent = $b.silent; never = $b.never
+            lastLog = (Format-UtcDate $b.last); days = (Get-DaysSince $b.last); entities = @($b.entities.Keys | Sort-Object)
+            sources = @($b.sources | Sort-Object @{ Expression = { $_.state -eq 'Sending' } }, @{ Expression = { $_.name } })
+        }
+    }
+    $surface = [ordered]@{ silentDays = $SilentDays; collectedAt = $generated; products = @($products | Sort-Object { $_.product }); errors = @() }
+}
+elseif ($logSources) {
+    $surfaceError = "Log sources could not be read from the Admin API ($($logSources.error))."
+    Add-DataNote $surfaceError
+}
+
+# =================================================================== KPIs, snapshot, changes
+$parents = @($parentRecords.Values)
+$covered = @($parents | Where-Object { $_.status -ne 'none' }).Count
+$coveredIncl = @($parents | Where-Object { $_.rolled -ne 'none' }).Count
+$validated = @($parents | Where-Object { $_.rolled -eq 'validated' }).Count
+$subTotal = 0; $subCovered = 0; $subValidated = 0
+foreach ($p in $parents) {
+    foreach ($s in $p.subs) {
+        $subTotal++
+        if ($s.status -ne 'none') { $subCovered++ }
+        if ($s.status -eq 'validated') { $subValidated++ }
+    }
+}
+$scoreSum = 0
+foreach ($p in $parents) { $scoreSum += $p.rolledScore }
+$countRules = { param($st) @($rules | Where-Object { $_.status -eq $st }).Count }
+$issueCount = { param($pattern) @($rules | Where-Object { @($_.issues | Where-Object { $_ -match $pattern }).Count -gt 0 }).Count }
+$tagged = @($enabledRules | Where-Object { $_.techniques.Count -gt 0 })
+$kpis = [ordered]@{
+    rulesReturned = $rules.Count; enabledRules = $enabledRules.Count
+    testModeRules = @($enabledRules | Where-Object { $_.learning }).Count
+    parentsTotal = $parents.Count; parentsCovered = $covered; parentsCoveredPct = (Get-Pct $coveredIncl $parents.Count)
+    parentsCoveredInclSubs = $coveredIncl; parentsValidated = $validated; validatedPct = (Get-Pct $validated $parents.Count)
+    subsTotal = $subTotal; subsCovered = $subCovered; subsCoveredPct = (Get-Pct $subCovered $subTotal)
+    subsValidated = $subValidated; subsValidatedPct = (Get-Pct $subValidated $subTotal)
+    parentsViaSubOnly = @($parents | Where-Object { $_.viaSub }).Count
+    rulesActive = (& $countRules 'Active'); rulesQuiet = (& $countRules 'Quiet'); rulesNeverFired = (& $countRules 'NeverFired')
+    rulesUnknown = (& $countRules 'Unknown'); rulesAutoDisabled = (& $countRules 'Suspended')
+    noMitreTag = (& $issueCount '^No technique ID'); rulesTagged = $tagged.Count
+    subTechniqueTags = @($tagged | Where-Object { @($_.techniques | Where-Object { $_ -match '\.' }).Count -gt 0 }).Count
+    retiredTags = (& $issueCount '^Retired'); badTags = (& $issueCount '^(Unknown|Incomplete|Unreadable|Deprecated)')
+    coverageScore = $(if ($parents.Count) { [int][math]::Round($scoreSum / $parents.Count) } else { 0 })
+    coverageScoreSum = $scoreSum; coverageScoreTechniques = $parents.Count
+    alarmsRead = $alarmData.total
+}
+
+$snapshotRules = [ordered]@{}
+foreach ($r in $rules) { $snapshotRules[$r.key] = @{ name = $r.name; status = $r.status; enabled = $r.enabled; last = $r.last } }
+$snapshotSurface = $null
+if ($surface) {
+    $snapshotSurface = [ordered]@{}
+    foreach ($p in $surface.products) { $snapshotSurface[$p.product] = @{ status = $p.status; receiving = $p.receiving; total = $p.total } }
+}
+$snapshot = [ordered]@{
+    version = 1; deployment = $Deployment; generatedAt = $generated; staleDays = $StaleDays; kpis = $kpis
+    techniques = $techSnapshot; rules = $snapshotRules; surface = $snapshotSurface
+}
+
+function Compare-Snapshots($Prev, $Cur) {
+    $changes = New-Object System.Collections.Generic.List[object]
+    $add = { param($kind, $item, $from, $to) $changes.Add([ordered]@{ change = $kind; item = $item; from = $from; to = $to }) }
+    $prevT = Get-Field $Prev 'techniques'
+    $curT = $Cur.techniques
+    foreach ($id in @(@($prevT.Keys) + @($curT.Keys) | Sort-Object -Unique)) {
+        $a = if ($prevT.ContainsKey($id)) { $prevT[$id]['status'] } else { 'none' }
+        $b = if ($curT.Contains($id)) { $curT[$id].status } else { 'none' }
+        if ($a -eq $b) { continue }
+        $kind = if ($a -eq 'none') { 'Coverage gained' } elseif ($b -eq 'none') { 'Coverage lost' } elseif ($statusRankT[$b] -gt $statusRankT[$a]) { 'Technique improved' } else { 'Technique degraded' }
+        $name = if ($curT.Contains($id)) { $curT[$id].name } else { $prevT[$id]['name'] }
+        & $add $kind "$id $name" $statusLabel[$a] $statusLabel[$b]
+    }
+    $prevR = Get-Field $Prev 'rules'
+    $curR = $Cur.rules
+    foreach ($key in @(@($prevR.Keys) + @($curR.Keys) | Sort-Object -Unique)) {
+        $a = if ($prevR.ContainsKey($key)) { $prevR[$key] } else { $null }
+        $b = if ($curR.Contains($key)) { $curR[$key] } else { $null }
+        if (-not $a) { if ($b.enabled) { & $add 'Rule added' $b.name '' $b.status }; continue }
+        if (-not $b) { & $add 'Rule removed' $a['name'] $a['status'] ''; continue }
+        if ($a['status'] -eq $b.status) { continue }
+        if ($b.status -eq 'Suspended') { $kind = 'Rule suspended' }
+        elseif ($a['status'] -eq 'Active' -and $b.status -eq 'Quiet') { $kind = 'Rule stopped firing' }
+        elseif ($b.status -eq 'Disabled') { $kind = 'Rule disabled' }
+        elseif ($a['status'] -in 'Disabled', 'Suspended') { $kind = 'Rule enabled' }
+        elseif ($b.status -eq 'Active') { $kind = 'Rule started firing' }
+        else { $kind = 'Rule status changed' }
+        & $add $kind $b.name $a['status'] $b.status
+    }
+    $prevS = Get-Field $Prev 'surface'
+    if ($prevS -and $Cur.surface) {
+        foreach ($type in $Cur.surface.Keys) {
+            $b = $Cur.surface[$type]
+            if (-not $prevS.ContainsKey($type)) { & $add 'New log source type' $type '' $b.status; continue }
+            $a = $prevS[$type]
+            if ($a['status'] -eq $b.status) { continue }
+            $kind = if ($b.status -eq 'Gone dark') { 'Source stopped sending' } elseif ($a['status'] -eq 'Gone dark') { 'Source recovered' } else { 'Source status changed' }
+            & $add $kind $type $a['status'] $b.status
+        }
+    }
+    $order = 'Rule suspended', 'Source stopped sending', 'Rule stopped firing', 'Coverage lost', 'Technique degraded', 'Rule disabled', 'Rule removed',
+        'Coverage gained', 'Technique improved', 'Source recovered', 'New log source type', 'Rule added', 'Rule enabled', 'Rule started firing', 'Source status changed', 'Rule status changed'
+    return , @($changes | Sort-Object { [array]::IndexOf($order, $_.change) })
+}
+
+$prev = $null
+$changes = @()
+if (-not $NoCompare -and (Test-Path $deploymentRoot)) {
+    $previousFile = Get-ChildItem -Path $deploymentRoot -Directory | Where-Object { $_.FullName -ne $outDir -and (Test-Path (Join-Path $_.FullName 'snapshot.json')) } |
+        Sort-Object Name -Descending | Select-Object -First 1
+    if ($previousFile) {
+        try {
+            $prev = ConvertFrom-JsonText (Read-TextFile (Join-Path $previousFile.FullName 'snapshot.json'))
+            $changes = Compare-Snapshots $prev $snapshot
+            Write-Info "Compared with previous run $($previousFile.Name): $($changes.Count) changes"
+        }
+        catch {
+            $prev = $null
+            Write-Warn "Could not compare with the previous run: $($_.Exception.Message)"
+        }
+    }
+}
+
+# =================================================================== Output files
+function ConvertTo-Html([string]$Text) { return [System.Net.WebUtility]::HtmlEncode($Text) }
+
+$matrixColumns = 'tacticId', 'tactic', 'techniqueId', 'techniqueName', 'isSubtechnique', 'parentTechniqueId', 'status', 'score',
+    'statusInclSubtechniques', 'scoreInclSubtechniques', 'ruleCount', 'activeRules', 'quietRules', 'noAlarmRules', 'lastAlarm', 'rules',
+    'platforms', 'threatGroupCount', 'threatGroups', 'mitreUrl'
+$groupNames = @($attack['groups'] | ForEach-Object { $_['name'] })
+$matrixRows = New-Object System.Collections.Generic.List[object]
+function Add-MatrixRow($Col, $T, [string]$Parent, [string]$RolledStatus, [int]$RolledScore) {
+    $st = @($T.rules | ForEach-Object { $_.status })
+    $lastDates = @($T.rules | ForEach-Object { $_.last } | Where-Object { $_ } | Sort-Object -Descending)
+    $row = [ordered]@{
+        tacticId = $Col.id; tactic = $Col.name; techniqueId = $T.id; techniqueName = $(if ($T.Contains('fullName')) { $T.fullName } else { $T.name })
+        isSubtechnique = $(if ($Parent) { 'True' } else { 'False' }); parentTechniqueId = $Parent; status = $statusLabel[$T.status]; score = $T.score
+        statusInclSubtechniques = $statusLabel[$RolledStatus]; scoreInclSubtechniques = $RolledScore; ruleCount = @($T.rules).Count
+        activeRules = @($st | Where-Object { $_ -eq 'Active' }).Count; quietRules = @($st | Where-Object { $_ -eq 'Quiet' }).Count
+        noAlarmRules = @($st | Where-Object { $_ -in 'NeverFired', 'Unknown' }).Count; lastAlarm = $(if ($lastDates.Count) { $lastDates[0] } else { '' })
+        rules = (@($T.rules | ForEach-Object { $_.name } | Sort-Object) -join '; '); platforms = (@($T.plat) -join '; ')
+        threatGroupCount = @($T.grp).Count; threatGroups = (@($T.grp | ForEach-Object { $groupNames[$_] } | Sort-Object) -join '; '); mitreUrl = $T.link
+    }
+    $matrixRows.Add($row)
+}
+foreach ($col in $matrix) {
+    foreach ($t in @($col.techs | Sort-Object { $_.id })) {
+        Add-MatrixRow $col $t '' $t.rolled $t.rolledScore
+        foreach ($s in $t.subs) { Add-MatrixRow $col $s $t.id $s.status $s.score }
+    }
+}
+$csvName = "attack_matrix_$stamp.csv"
+$matrixRows | ForEach-Object { [pscustomobject]$_ } | Export-Csv -Path (Join-Path $outDir $csvName) -NoTypeInformation -Encoding UTF8
+
+# Rules tab view (field names shared with the report page)
+$techNames = @{}
+foreach ($t in $attack['techniques']) { $techNames[$t['id']] = $t['name'] }
+$rulesView = foreach ($r in $rules) {
+    [ordered]@{
+        name = $r.name; ruleId = $r.ruleId; status = $r.status; enabled = $r.enabled; testMode = $r.learning; ruleStatus = $r.ruleStatus; severity = $r.priority
+        alarmOn = $r.alarmOn; last = $r.last; days = $r.days; times = $r.times; perDay = $r.perDay
+        created = $r.activation; age = $r.age; expires = $r.expires; sources = @(@($r.group) | Where-Object { $_ })
+        techniques = @($r.techniques | ForEach-Object { [ordered]@{ id = $_; name = [string]$techNames[$_] } }); issues = @($r.issues)
+    }
+}
+$rules | ForEach-Object {
+    [pscustomobject][ordered]@{
+        rule = $_.name; ruleId = $_.ruleId; status = $_.status; enabled = $_.enabled; ruleStatus = $_.ruleStatus; alarming = $_.alarmOn; lastAlarm = $_.last
+        daysSinceLastAlarm = $_.days; alarms = $_.times; perDay = $_.perDay; techniques = ($_.techniques -join '; '); ruleGroup = $_.group; runtimePriority = $_.priority
+        issues = ($_.issues -join '; ')
+    }
+} | Export-Csv -Path (Join-Path $outDir "rules_$stamp.csv") -NoTypeInformation -Encoding UTF8
+
+$gapRows = foreach ($p in $parents) {
+    if ($p.rolled -eq 'none') {
+        [pscustomobject][ordered]@{ techniqueId = $p.id; technique = $p.name; threatGroups = @($p.grp).Count; mitreUrl = $p.link }
+    }
+}
+@($gapRows | Sort-Object threatGroups -Descending) | Export-Csv -Path (Join-Path $outDir "gaps_$stamp.csv") -NoTypeInformation -Encoding UTF8
+if ($surface) {
+    $surface.products | ForEach-Object { $type = $_.product; $_.sources | ForEach-Object {
+        [pscustomobject][ordered]@{ logSourceType = $type; logSource = $_.name; entity = $_.entity; host = $_.host; status = $_.status; lastLog = $_.last; daysSinceLastLog = $_.days; state = $_.state }
+    } } | Export-Csv -Path (Join-Path $outDir "log_sources_$stamp.csv") -NoTypeInformation -Encoding UTF8
+}
+
+# ATT&CK Navigator layer
+$navColours = @{ validated = '#31a717'; quiet = '#1f72d0'; unvalidated = '#9b1fc0' }
+$navTechniques = foreach ($id in $rulesByTech.Keys) {
+    $s = Get-BestStatus $rulesByTech[$id]
+    $names = @($rulesByTech[$id] | ForEach-Object { $_.name } | Sort-Object -Unique)
+    if ($s -ne 'none') {
+        [ordered]@{ techniqueID = $id; score = $names.Count; color = $navColours[$s]; enabled = $true; showSubtechniques = $false
+            comment = "$($statusLabel[$s]) - $($names.Count) rule(s): " + (@($names | Select-Object -First 20) -join '; ') }
+    }
+}
+Write-TextFile (Join-Path $outDir 'attack_navigator_layer.json') (ConvertTo-JsonText ([ordered]@{
+    name = "LogRhythm Outcomes Navigator ($Deployment)"; versions = [ordered]@{ attack = ($attack['version'] -split '\.')[0]; navigator = '5.1.0'; layer = '4.5' }
+    domain = 'enterprise-attack'; description = "LogRhythm AI Engine rule coverage, generated $generated"; sorting = 3
+    layout = [ordered]@{ layout = 'side'; showID = $true; showName = $true }; hideDisabled = $false; techniques = @($navTechniques)
+    legendItems = @([ordered]@{ label = 'Validated (alarm recently)'; color = $navColours.validated }, [ordered]@{ label = 'Quiet (alarmed before, not recently)'; color = $navColours.quiet }, [ordered]@{ label = 'Unvalidated (no alarm on record)'; color = $navColours.unvalidated })
+    showTacticRowBackground = $false; selectTechniquesAcrossTactics = $true; selectSubtechniquesWithParent = $false
+}))
+Write-TextFile (Join-Path $outDir 'snapshot.json') (ConvertTo-JsonText $snapshot)
+
+# Changes tab
+if ($prev) {
+    $prevWhen = ConvertTo-Html ([string](Get-Field $prev 'generatedAt'))
+    $thresholdNote = ''
+    $prevStale = Get-Field $prev 'staleDays'
+    if ($prevStale -and $prevStale -ne $StaleDays) {
+        $thresholdNote = "<p class=`"sub`" style=`"color:var(--warn)`"><strong>Note:</strong> the previous run counted a rule as active if it raised an alarm within $prevStale days; this run uses $StaleDays days. Some rules change status because of that.</p>"
+    }
+    if ($changes.Count) {
+        $rowsHtml = @($changes | ForEach-Object { "<tr><td>$(ConvertTo-Html $_.change)</td><td>$(ConvertTo-Html $_.item)</td><td>$(ConvertTo-Html $_.from)</td><td>$(ConvertTo-Html $_.to)</td></tr>" }) -join ''
+        $changesBody = "<div class=`"table-wrap`"><table class=`"data-table`" id=`"tblChanges`"><thead><tr><th>Change</th><th>Item</th><th>From</th><th>To</th></tr></thead><tbody>$rowsHtml</tbody></table></div>"
+    }
+    else { $changesBody = '<div class="footer-note">Nothing changed.</div>' }
+    $changesHtml = "<div class=`"panel`"><h2>Changes since last run ($prevWhen)</h2>$thresholdNote<p class=`"sub`">Rules that were suspended or stopped firing, and log source types that stopped sending, are listed first. These are the most likely signs that something has broken.</p>$changesBody</div>"
+    $compareMeta = "<div>Compared with run</div><div>$prevWhen</div>"
+    $changeCount = [string]$changes.Count
+}
+else {
+    $changesHtml = '<div class="panel"><h2>Changes since last run</h2><p class="sub">No previous run for this deployment was found. Run the report again later (for example weekly) to see rules that stopped firing, and coverage gained or lost.</p></div>'
+    $compareMeta = '<div>No previous run to compare with</div>'
+    $changeCount = ''
+}
+
+# HTML report
+$plats = @{}
+foreach ($t in $attack['techniques']) { foreach ($x in $t['plat']) { $plats[$x] = $true } }
+$platformOrder = 'Windows', 'macOS', 'Linux', 'Identity Provider', 'Office Suite', 'SaaS', 'IaaS', 'Containers', 'Network Devices', 'ESXi', 'PRE'
+$platformList = @($platformOrder | Where-Object { $plats.ContainsKey($_) }) + @($plats.Keys | Where-Object { $platformOrder -notcontains $_ } | Sort-Object)
+$sectorCounts = foreach ($s in $attack['sectors']) {
+    $n = @($attack['groups'] | Where-Object { $_['sectors'] -contains $s }).Count
+    if ($n) { [ordered]@{ name = $s; groups = $n } }
+}
+$attackHtml = [ordered]@{
+    version = $attack['version']; platforms = $platformList; sectors = @($sectorCounts)
+    groups = @($attack['groups'] | ForEach-Object { [ordered]@{ id = $_['id']; name = $_['name']; url = $_['url']; sectors = @($_['sectors']); aliases = @($_['aliases']); desc = $_['description']; techniques = @($_['techniques']) } })
+}
+$csvEmbed = [ordered]@{ columns = $matrixColumns; rows = @($matrixRows | ForEach-Object { $row = $_; , @($matrixColumns | ForEach-Object { $row[$_] }) }) }
+$logoBytes = Get-AssetBytes 'logo_mark.png'
+$logoSrc = 'data:image/png;base64,' + [Convert]::ToBase64String($logoBytes)
+$notesHtml = (@($script:DataNotes | ForEach-Object { "<div class=`"datanote`">$(ConvertTo-Html $_)</div>" }) -join '')
+
+$html = Get-AssetText 'report_template.html'
+$tokens = [ordered]@{
+    '%%REGION%%' = (ConvertTo-Html $Deployment); '%%VERSION%%' = $script:Version; '%%DEFAULT_SECTOR%%' = (ConvertTo-JsonText ([string]$sectorName))
+    '%%REPORT_ID%%' = (ConvertTo-JsonText "$safeDeployment-$generated"); '%%LOGO_SRC%%' = $logoSrc; '%%GENERATED%%' = (ConvertTo-Html $generated)
+    '%%STALE%%' = [string]$StaleDays; '%%ALARM_DAYS%%' = [string]$AlarmDays; '%%COMPARE_META%%' = $compareMeta; '%%CHANGE_COUNT%%' = $changeCount
+    '%%CHANGES%%' = $changesHtml; '%%PRIORITY_PANEL%%' = ''; '%%DATA_NOTES%%' = $notesHtml; '%%SURFACE_ERROR%%' = (ConvertTo-JsonText $surfaceError)
+    '%%RULES_JSON%%' = (ConvertTo-JsonText @($rulesView)); '%%MATRIX_CSV_NAME%%' = (ConvertTo-JsonText $csvName)
+    '%%PREV_KPIS%%' = (ConvertTo-JsonText $(if ($prev) { Get-Field $prev 'kpis' } else { $null })); '%%KPIS%%' = (ConvertTo-JsonText $kpis)
+    '%%ATTACK_JSON%%' = (ConvertTo-JsonText $attackHtml); '%%SURFACE_JSON%%' = (ConvertTo-JsonText $surface)
+    '%%MATRIX_CSV%%' = (ConvertTo-JsonText $csvEmbed); '%%MATRIX_JSON%%' = (ConvertTo-JsonText $matrix.ToArray())
+}
+foreach ($k in $tokens.Keys) { $html = $html.Replace($k, [string]$tokens[$k]) }
+$htmlPath = Join-Path $outDir "mitre_coverage_report_$stamp.html"
+Write-TextFile $htmlPath $html
+
+# Word briefing
+$wordPath = ''
+if (-not $NoWord) {
+    try {
+        $wordPath = Join-Path $outDir "mitre_coverage_briefing_$stamp.docx"
+        Build-LrWordReport -Path $wordPath -Ctx @{
+            deployment = $Deployment; generated = $generated; staleDays = $StaleDays; alarmDays = $AlarmDays; silentDays = $SilentDays; version = $script:Version
+            kpis = $kpis; matrix = $matrix.ToArray(); attack = $attack; sector = [string]$sectorName; rules = $rules.ToArray(); parents = $parents
+            surface = $surface; prev = $prev; changes = $changes; logoBytes = $logoBytes; dataNotes = $script:DataNotes.ToArray()
+        }
+    }
+    catch {
+        $wordPath = ''
+        Write-Warn "The Word briefing could not be generated: $($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber)"
+    }
+}
+
+Write-Host ''
+Write-Info "HTML report:   $htmlPath"
+if ($wordPath) { Write-Info "Word briefing: $wordPath" }
+Write-Info "CSV files and the Navigator layer are in: $outDir"
+Write-Host ''
+Write-Host ("[SUMMARY] Enabled rules={0} | With technique ID={1} | Techniques covered={2}/{3} ({4}%) | Validated={5} ({6}%) | Sub-techniques covered={7}/{8} | Active={9} Quiet={10} NoAlarm={11} AlarmingOff={12} | Tag problems={13} Retired tags={14}" -f `
+    $kpis.enabledRules, $kpis.rulesTagged, $coveredIncl, $parents.Count, $kpis.parentsCoveredPct, $validated, $kpis.validatedPct, $subCovered, $subTotal, $kpis.rulesActive, $kpis.rulesQuiet, $kpis.rulesNeverFired, $kpis.rulesUnknown, $kpis.badTags, $kpis.retiredTags) -ForegroundColor Green
+if ($changes.Count) {
+    Write-Host "[CHANGES] since $(Get-Field $prev 'generatedAt'):" -ForegroundColor Green
+    $changes | Select-Object -First 15 | ForEach-Object { Write-Host " - $($_.change): $($_.item) ($($_.from) -> $($_.to))" }
+    if ($changes.Count -gt 15) { Write-Host " ... and $($changes.Count - 15) more (see the HTML report)" }
+}
