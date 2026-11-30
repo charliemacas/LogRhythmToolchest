@@ -69,7 +69,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 - **`-Sector`** ranks threats by the groups that target that sector, in both the HTML report and the Word briefing. Run `-ListSectors` to see the options.
 - **`-SqlUser`** asks for the password twice, once for rules and once for alarms. To avoid that, set `$env:LR_SQL_PASSWORD` first. Neither the password nor the API token is written to disk.
 
-The reports are written to `output\<deployment>\<date and time>\` next to the script. The HTML file is self-contained, so you can copy it to any computer and open it in a browser.
+The reports are written to `output\<deployment>\<date and time>\` next to the script. That folder holds just the two files people read: the HTML report and the Word briefing. The HTML file is self-contained, so you can copy it to any computer and open it in a browser. Everything else (CSV files, the ATT&CK Navigator layer, `snapshot.json` for the **Changes** tab, `sql_schema.txt` and any `-SaveRaw` files) goes in a `data` subfolder. Leave `data` in place if you want the next run to show changes.
 
 ---
 
@@ -143,8 +143,8 @@ Each additional rule in the same state adds 5 points within the band. The Covera
 | `-AlarmDays` | 365 | How far back to read alarms |
 | `-SilentDays` | 7 | Days without a log before a log source counts as stopped |
 | `-NoWord`, `-NoSurface`, `-NoCompare` | | Skip the Word briefing, log sources, or the comparison with the last run |
-| `-SaveRaw` | | Also save the collected data in the run folder |
-| `-FromRaw <folder>` | | Rebuild the reports from a folder saved with `-SaveRaw` |
+| `-SaveRaw` | | Also save the collected data in the run's `data` folder |
+| `-FromRaw <folder>` | | Rebuild the reports from a run saved with `-SaveRaw` (the run folder or its `data` folder) |
 | `-OutputRoot <folder>` | `output` | Where to write the reports |
 
 To skip the API token prompt, for example in a scheduled task, set `LR_API_TOKEN`. Run the report weekly to get useful results in the **Changes** tab.

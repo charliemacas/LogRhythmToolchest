@@ -95,9 +95,11 @@ $log = & powershell -NoProfile -ExecutionPolicy Bypass -File $copy -NoSurface -D
 $log | ForEach-Object { Write-Host "    $_" }
 Assert-Equal 'script exit code' 0 $LASTEXITCODE
 $run = Get-ChildItem (Join-Path $out 'Test') -Directory | Select-Object -First 1
+$data = Join-Path $run.FullName 'data'
+Assert-Equal 'run folder holds only the HTML report and Word briefing' '.docx .html' ((@(Get-ChildItem $run.FullName -File | ForEach-Object { $_.Extension }) | Sort-Object) -join ' ')
 
 $rules = @{}
-Import-Csv (Get-ChildItem $run.FullName -Filter 'rules_*.csv').FullName | ForEach-Object { $rules[$_.rule] = $_ }
+Import-Csv (Get-ChildItem $data -Filter 'rules_*.csv').FullName | ForEach-Object { $rules[$_.rule] = $_ }
 Assert-Equal 'sub-technique rule with a recent alarm is Active' 'Active' $rules['WIN_Credential dump from LSASS_T1003.001'].status
 Assert-Equal 'rule with only an old alarm is Quiet' 'Quiet' $rules['NET_Internal port scan_T1046'].status
 Assert-Equal 'rule with alarming on and no alarm' 'NeverFired' $rules['CLD_Cloud account sign-in from new country_T1078.004'].status
@@ -110,14 +112,14 @@ Assert-Equal 'two sub-technique tags in one name' 'T1021.001; T1021.002' $rules[
 Assert-Equal 'alarm count' 3 $rules['WIN_Remote services_T1021.001, T1021.002'].alarms
 
 $matrix = @{}
-Import-Csv (Get-ChildItem $run.FullName -Filter 'attack_matrix_*.csv').FullName | ForEach-Object { if (-not $matrix.ContainsKey($_.techniqueId)) { $matrix[$_.techniqueId] = $_ } }
+Import-Csv (Get-ChildItem $data -Filter 'attack_matrix_*.csv').FullName | ForEach-Object { if (-not $matrix.ContainsKey($_.techniqueId)) { $matrix[$_.techniqueId] = $_ } }
 Assert-Equal 'T1003.001 sub-technique validated' 'Validated' $matrix['T1003.001'].status
 Assert-Equal 'T1003 parent has no direct rule' 'Not covered' $matrix['T1003'].status
 Assert-Equal 'T1003 parent covered through its sub-technique' 'Validated' $matrix['T1003'].statusInclSubtechniques
 Assert-Equal 'T1053.005 covered but unvalidated' 'Unvalidated' $matrix['T1053.005'].status
 Assert-Equal 'T1059.004 not covered (rule disabled)' 'Not covered' $matrix['T1059.004'].status
 
-$kpis = (Get-Content (Join-Path $run.FullName 'snapshot.json') -Raw | ConvertFrom-Json).kpis
+$kpis = (Get-Content (Join-Path $data 'snapshot.json') -Raw | ConvertFrom-Json).kpis
 Assert-Equal 'sub-techniques covered' 5 $kpis.subsCovered
 Assert-Equal 'sub-techniques validated' 3 $kpis.subsValidated
 Assert-Equal 'techniques covered only via a sub-technique' 3 $kpis.parentsViaSubOnly

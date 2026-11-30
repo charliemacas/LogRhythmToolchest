@@ -62,7 +62,7 @@
     Do not compare with the previous run.
 
 .PARAMETER SaveRaw
-    Also save the collected data in the run folder, for troubleshooting or for -FromRaw. Treat these files as confidential.
+    Also save the collected data in the run's data folder, for troubleshooting or for -FromRaw. Treat these files as confidential.
 
 .PARAMETER FromRaw
     Rebuild the reports from a run folder saved with -SaveRaw, without connecting to SQL or the API.
@@ -109,7 +109,7 @@ trap {
     Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
     exit 1
 }
-$script:Version = '1.0.1'
+$script:Version = '1.0.2'
 . (Join-Path $PSScriptRoot 'LrCommon.ps1')
 . (Join-Path $PSScriptRoot 'LrWordReport.ps1')
 
@@ -137,6 +137,9 @@ if (-not $safeDeployment) { $safeDeployment = 'LogRhythm' }
 $deploymentRoot = Join-Path $OutputRoot $safeDeployment
 $outDir = Join-Path $deploymentRoot $stamp
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+# Only the HTML report and the Word briefing sit in the run folder; everything else goes in data\
+$dataDir = Join-Path $outDir 'data'
+New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 
 function ConvertTo-UtcDate($Value) {
     if ($null -eq $Value -or "$Value" -eq '') { return $null }
@@ -334,7 +337,7 @@ function Get-SqlAlarmSummary {
     try {
         $columns = Invoke-SqlRows $connection "SELECT COLUMN_NAME, DATA_TYPE FROM $db.INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = 'Alarm' ORDER BY ORDINAL_POSITION"
         $names = @($columns | ForEach-Object { [string]$_['COLUMN_NAME'] })
-        Add-Content -Path (Join-Path $outDir 'sql_schema.txt') -Encoding UTF8 -Value @($columns | ForEach-Object { "$SqlAlarmDatabase.dbo.Alarm.$($_['COLUMN_NAME']) ($($_['DATA_TYPE']))" })
+        Add-Content -Path (Join-Path $dataDir 'sql_schema.txt') -Encoding UTF8 -Value @($columns | ForEach-Object { "$SqlAlarmDatabase.dbo.Alarm.$($_['COLUMN_NAME']) ($($_['DATA_TYPE']))" })
         $ruleColumn = Find-SqlColumn $names 'AlarmRuleID'
         $dateColumn = Find-SqlColumn $names 'AlarmDate', 'DateInserted', 'AlarmDateTime'
         if (-not $ruleColumn -or -not $dateColumn) { throw "dbo.Alarm in $SqlAlarmDatabase does not have the expected columns. Columns: $($names -join ', ')" }
@@ -410,7 +413,7 @@ function Get-SqlAieRules {
     try {
         $schema = Invoke-SqlRows $connection "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME LIKE '%AIE%' OR TABLE_NAME LIKE '%Alarm%' ORDER BY TABLE_NAME, ORDINAL_POSITION"
         # Names only, no rule content. Shows how AI Engine rules relate to servers and alarms on this version.
-        Write-TextFile (Join-Path $outDir 'sql_schema.txt') ((@($schema | ForEach-Object { "$($_['TABLE_SCHEMA']).$($_['TABLE_NAME']).$($_['COLUMN_NAME']) ($($_['DATA_TYPE']))" }) -join "`r`n") + "`r`n")
+        Write-TextFile (Join-Path $dataDir 'sql_schema.txt') ((@($schema | ForEach-Object { "$($_['TABLE_SCHEMA']).$($_['TABLE_NAME']).$($_['COLUMN_NAME']) ($($_['DATA_TYPE']))" }) -join "`r`n") + "`r`n")
         $columns = @($schema | Where-Object { $_['TABLE_SCHEMA'] -ieq 'dbo' -and $_['TABLE_NAME'] -ieq 'AIERule' } | ForEach-Object { [string]$_['COLUMN_NAME'] })
         if (-not $columns.Count) { throw "Table dbo.AIERule was not found in database '$SqlDatabase', or this login cannot read it." }
         Write-Info "dbo.AIERule columns: $($columns -join ', ')"
@@ -463,7 +466,8 @@ function Get-LogSources {
     return @{ ok = $true; error = ''; rows = $sourceList.ToArray() }
 }
 
-$rawFile = { param($name) Join-Path $(if ($FromRaw) { $FromRaw } else { $outDir }) "raw_$name.json" }
+if ($FromRaw -and -not (Test-Path (Join-Path $FromRaw 'raw_rules.json')) -and (Test-Path (Join-Path $FromRaw 'data\raw_rules.json'))) { $FromRaw = Join-Path $FromRaw 'data' }
+$rawFile = { param($name) Join-Path $(if ($FromRaw) { $FromRaw } else { $dataDir }) "raw_$name.json" }
 if ($FromRaw) {
     Write-Info "Rebuilding from saved data in $FromRaw"
     $collected = ConvertFrom-JsonText (Read-TextFile (& $rawFile 'rules'))
@@ -489,7 +493,7 @@ else {
         Write-TextFile (& $rawFile 'rules') (ConvertTo-JsonText $collected)
         Write-TextFile (& $rawFile 'alarms') (ConvertTo-JsonText $alarmData)
         if ($logSources) { Write-TextFile (& $rawFile 'logsources') (ConvertTo-JsonText $logSources) }
-        Write-Warn 'Raw data saved in the run folder. It holds details of this deployment - keep it private.'
+        Write-Warn 'Raw data saved in the run's data folder. It holds details of this deployment - keep it private.'
     }
 }
 
@@ -822,11 +826,12 @@ function Compare-Snapshots($Prev, $Cur) {
 $prev = $null
 $changes = @()
 if (-not $NoCompare -and (Test-Path $deploymentRoot)) {
-    $previousFile = Get-ChildItem -Path $deploymentRoot -Directory | Where-Object { $_.FullName -ne $outDir -and (Test-Path (Join-Path $_.FullName 'snapshot.json')) } |
-        Sort-Object Name -Descending | Select-Object -First 1
+    $previousFile = Get-ChildItem -Path $deploymentRoot -Directory | Where-Object { $_.FullName -ne $outDir } | Sort-Object Name -Descending |
+        ForEach-Object { foreach ($candidate in (Join-Path $_.FullName 'data\snapshot.json'), (Join-Path $_.FullName 'snapshot.json')) { if (Test-Path $candidate) { [pscustomobject]@{ Name = $_.Name; File = $candidate } } } } |
+        Select-Object -First 1
     if ($previousFile) {
         try {
-            $prev = ConvertFrom-JsonText (Read-TextFile (Join-Path $previousFile.FullName 'snapshot.json'))
+            $prev = ConvertFrom-JsonText (Read-TextFile $previousFile.File)
             $changes = Compare-Snapshots $prev $snapshot
             Write-Info "Compared with previous run $($previousFile.Name): $($changes.Count) changes"
         }
@@ -866,7 +871,7 @@ foreach ($col in $matrix) {
     }
 }
 $csvName = "attack_matrix_$stamp.csv"
-$matrixRows | ForEach-Object { [pscustomobject]$_ } | Export-Csv -Path (Join-Path $outDir $csvName) -NoTypeInformation -Encoding UTF8
+$matrixRows | ForEach-Object { [pscustomobject]$_ } | Export-Csv -Path (Join-Path $dataDir $csvName) -NoTypeInformation -Encoding UTF8
 
 # Rules tab view (field names shared with the report page)
 $techNames = @{}
@@ -885,18 +890,18 @@ $rules | ForEach-Object {
         daysSinceLastAlarm = $_.days; alarms = $_.times; perDay = $_.perDay; techniques = ($_.techniques -join '; '); ruleGroup = $_.group; runtimePriority = $_.priority
         issues = ($_.issues -join '; ')
     }
-} | Export-Csv -Path (Join-Path $outDir "rules_$stamp.csv") -NoTypeInformation -Encoding UTF8
+} | Export-Csv -Path (Join-Path $dataDir "rules_$stamp.csv") -NoTypeInformation -Encoding UTF8
 
 $gapRows = foreach ($p in $parents) {
     if ($p.rolled -eq 'none') {
         [pscustomobject][ordered]@{ techniqueId = $p.id; technique = $p.name; threatGroups = @($p.grp).Count; mitreUrl = $p.link }
     }
 }
-@($gapRows | Sort-Object threatGroups -Descending) | Export-Csv -Path (Join-Path $outDir "gaps_$stamp.csv") -NoTypeInformation -Encoding UTF8
+@($gapRows | Sort-Object threatGroups -Descending) | Export-Csv -Path (Join-Path $dataDir "gaps_$stamp.csv") -NoTypeInformation -Encoding UTF8
 if ($surface) {
     $surface.products | ForEach-Object { $type = $_.product; $_.sources | ForEach-Object {
         [pscustomobject][ordered]@{ logSourceType = $type; logSource = $_.name; entity = $_.entity; host = $_.host; status = $_.status; lastLog = $_.last; daysSinceLastLog = $_.days; state = $_.state }
-    } } | Export-Csv -Path (Join-Path $outDir "log_sources_$stamp.csv") -NoTypeInformation -Encoding UTF8
+    } } | Export-Csv -Path (Join-Path $dataDir "log_sources_$stamp.csv") -NoTypeInformation -Encoding UTF8
 }
 
 # ATT&CK Navigator layer
@@ -909,14 +914,14 @@ $navTechniques = foreach ($id in $rulesByTech.Keys) {
             comment = "$($statusLabel[$s]) - $($names.Count) rule(s): " + (@($names | Select-Object -First 20) -join '; ') }
     }
 }
-Write-TextFile (Join-Path $outDir 'attack_navigator_layer.json') (ConvertTo-JsonText ([ordered]@{
+Write-TextFile (Join-Path $dataDir 'attack_navigator_layer.json') (ConvertTo-JsonText ([ordered]@{
     name = "LogRhythm Outcomes Navigator ($Deployment)"; versions = [ordered]@{ attack = ($attack['version'] -split '\.')[0]; navigator = '5.1.0'; layer = '4.5' }
     domain = 'enterprise-attack'; description = "LogRhythm AI Engine rule coverage, generated $generated"; sorting = 3
     layout = [ordered]@{ layout = 'side'; showID = $true; showName = $true }; hideDisabled = $false; techniques = @($navTechniques)
     legendItems = @([ordered]@{ label = 'Validated (alarm recently)'; color = $navColours.validated }, [ordered]@{ label = 'Quiet (alarmed before, not recently)'; color = $navColours.quiet }, [ordered]@{ label = 'Unvalidated (no alarm on record)'; color = $navColours.unvalidated })
     showTacticRowBackground = $false; selectTechniquesAcrossTactics = $true; selectSubtechniquesWithParent = $false
 }))
-Write-TextFile (Join-Path $outDir 'snapshot.json') (ConvertTo-JsonText $snapshot)
+Write-TextFile (Join-Path $dataDir 'snapshot.json') (ConvertTo-JsonText $snapshot)
 
 # Changes tab
 if ($prev) {
@@ -994,7 +999,7 @@ if (-not $NoWord) {
 Write-Host ''
 Write-Info "HTML report:   $htmlPath"
 if ($wordPath) { Write-Info "Word briefing: $wordPath" }
-Write-Info "CSV files and the Navigator layer are in: $outDir"
+Write-Info "CSV files, the Navigator layer and run data: $dataDir"
 Write-Host ''
 Write-Host ("[SUMMARY] Enabled rules={0} | With technique ID={1} | Techniques covered={2}/{3} ({4}%) | Validated={5} ({6}%) | Sub-techniques covered={7}/{8} | Active={9} Quiet={10} NoAlarm={11} AlarmingOff={12} | Tag problems={13} Retired tags={14}" -f `
     $kpis.enabledRules, $kpis.rulesTagged, $coveredIncl, $parents.Count, $kpis.parentsCoveredPct, $validated, $kpis.validatedPct, $subCovered, $subTotal, $kpis.rulesActive, $kpis.rulesQuiet, $kpis.rulesNeverFired, $kpis.rulesUnknown, $kpis.badTags, $kpis.retiredTags) -ForegroundColor Green
