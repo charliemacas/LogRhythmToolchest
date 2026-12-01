@@ -141,6 +141,8 @@ Before the `.llx` is written, consistently replaces IP addresses, e-mail address
 
 | Situation | Option |
 |---|---|
+| SQL needs a **SQL login** (not your Windows account) | Add `-SqlCredential (Get-Credential)` and enter the SQL login |
+| SQL needs a **different Windows/domain account** | Start PowerShell as that account, then run as normal (no `-SqlCredential`): `runas /user:DOMAIN\user powershell.exe` |
 | No EMDB access | Remove `SqlServer` from `$c` and add `-RulesCsv rules.csv` with `AIERuleID,Name` columns ([example](Examples/rules-example.csv)) |
 | Rules renamed since they fired | `-RenameMapCsv` with `OldName,NewName` columns ([example](Examples/rename-map-example.csv)) |
 | Tell generated use cases apart in Echo | `-TitlePrefix 'Coverage: '` |

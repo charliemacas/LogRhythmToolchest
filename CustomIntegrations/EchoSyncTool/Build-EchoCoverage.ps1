@@ -41,7 +41,8 @@
     Default LogRhythmEMDB.
 
 .PARAMETER SqlCredential
-    SQL login. Omit to use Windows authentication.
+    SQL login (SQL authentication). Omit to use Windows authentication as the account running PowerShell.
+    For a different Windows/domain account, start PowerShell as that account (runas /user:DOMAIN\user powershell.exe).
 
 .PARAMETER SqlTrustServerCertificate
     Trust the SQL Server's certificate without validation.
@@ -1292,6 +1293,13 @@ if ($Resume -or $Mode -eq 'Report') {
     Write-Log "Loaded state: $($script:State.Rules.Count) rules"
 }
 if ($Mode -eq 'Report') { Write-Report; return }
+
+# -SqlCredential is SQL authentication only; a Windows/domain account can't be passed this way
+if ($SqlCredential -and $SqlCredential.UserName -match '[\\@]') {
+    $msg = "-SqlCredential takes a SQL login, not a Windows account ('{0}'). For a Windows/domain account, start PowerShell as that account " +
+        "(runas /user:DOMAIN\user powershell.exe) and run without -SqlCredential."
+    throw ($msg -f $SqlCredential.UserName)
+}
 
 if ($Mode -eq 'Run') {
     if (-not (Test-Path -LiteralPath $LlxToolPath)) { throw "LLX-Tool.ps1 not found at $LlxToolPath (use -LlxToolPath)." }

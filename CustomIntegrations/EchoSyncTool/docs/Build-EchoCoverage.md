@@ -199,7 +199,7 @@ The lab script uses one log source type per `.llx`. If an alarm's logs span seve
 | `-StopAfter` | | `Rules`, `Alarms`, `Drilldown`, `Llx` or `Echo` (`Alarms` = the read-only "how many fired" pass) |
 | `-DryRun` | | Build everything, send nothing to Echo |
 | `-RunFolder`, `-Resume` | new folder | Where results go; continue a previous run |
-| `-SqlServer`, `-SqlDatabase`, `-SqlCredential`, `-SqlTrustServerCertificate` | `LogRhythmEMDB`, Windows auth | Where to read the enabled AIE rules |
+| `-SqlServer`, `-SqlDatabase`, `-SqlCredential`, `-SqlTrustServerCertificate` | `LogRhythmEMDB`, Windows auth | Where to read the enabled AIE rules. `-SqlCredential` is a **SQL login** only; for a different Windows/domain account, start PowerShell as that account (`runas /user:DOMAIN\user powershell.exe`) and leave `-SqlCredential` out. |
 | `-RulesQuery` | built in | Your own SQL returning `AIERuleID, Name` |
 | `-RulesCsv` | | CSV (`AIERuleID,Name`) instead of SQL. See `Examples\rules-example.csv`. |
 | `-RuleFilter` | all | Only these rule names/IDs (wildcards) |
