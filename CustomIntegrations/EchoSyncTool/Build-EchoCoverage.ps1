@@ -158,7 +158,7 @@
 
 .NOTES
     Name    : Build-EchoCoverage.ps1
-    Version : 1.0.0 (formats confirmed in a live lab: LogRhythm 7.x drilldown API, Echo REST API)
+    Version : 1.0.2 (formats confirmed in a live lab: LogRhythm 7.x drilldown API, Echo REST API)
 #>
 #Requires -Version 5.1
 [CmdletBinding()]

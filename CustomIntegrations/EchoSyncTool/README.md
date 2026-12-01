@@ -2,7 +2,7 @@
 
 **Turn the alarms your LogRhythm SIEM actually raised into replayable LogRhythm Echo use cases.**
 
-You have a set of enabled AIE rules. This toolkit finds which of them fired in the last 90 days. For each one, it takes the real logs that triggered the alarm and creates an Echo use case named after that alarm. Then it gives you a report of exactly what was built.
+You have a set of enabled AIE rules. This toolkit finds which of them fired in the last 90 days. For each one, it takes the real logs that triggered the alarm and creates an Echo use case named after that alarm. Then it gives you a report of exactly what was built. You can run it across everything that fired, for chosen rules, or for one specific alarm: see [Choose what to run](#choose-what-to-run).
 
 > [!NOTE]
 > Community tool. **Not an official LogRhythm or Exabeam product**, and not supported by them. LogRhythm, Echo and related names are trademarks of their respective owners. Parts of the Echo API it uses are undocumented, so try it in a lab first.
@@ -40,34 +40,111 @@ Expand-Archive LogRhythmToolchest.zip C:\Tools
 cd C:\Tools\LogRhythmToolchest-main\CustomIntegrations\EchoSyncTool
 ```
 
+Then, once per PowerShell window:
+
 ```powershell
-# One-off, from the EchoSyncTool folder
 Get-ChildItem -Recurse | Unblock-File
 $env:LR_API_TOKEN = Read-Host 'LogRhythm API token'
+
+# Connection settings used by every command below. Change the hosts to match yours.
+$c = @{ SqlServer = 'localhost'; LrApiBaseUrl = 'https://localhost:8501'
+        EchoBaseUrl = 'https://localhost:33333'; SkipCertificateCheck = $true }
 ```
 
-**1. How many rules fired? (read-only)**
+Each run writes to a new `EchoCoverage_<date>_<time>\` folder. Open `coverage-report.html` in it.
+
+---
+
+## Choose what to run
+
+| I want to… | Use | Changes Echo? |
+|---|---|---|
+| [A. Build use cases for **everything** that fired recently](#a-everything-that-fired-in-the-last-90-days) | `Build-EchoCoverage.ps1` | Yes |
+| [B. Build use cases for **one rule** or a few rules](#b-one-rule-or-a-few-rules) | `Build-EchoCoverage.ps1 -RuleFilter` | Yes |
+| [C. Build a use case from **one specific alarm**](#c-one-specific-alarm) | `Lab\` scripts with `-AlarmId` | Yes |
+| [D. Only **see which rules fired**, with no Echo involved](#d-see-which-rules-fired-read-only) | `-StopAfter Alarms` | No |
+| [E. **Preview** everything first, or produce `.llx` files to import by hand](#e-preview-nothing-created-in-echo) | `-DryRun` | No |
+| [F. Make use cases that are **safe to share or demo**](#f-anonymised-use-cases) | `-Anonymise` | Yes |
+| [G. **Top up** Echo later, or **continue** an interrupted run](#g-top-up-or-continue) | Run again, or `-Resume` | Yes |
+
+On a new system, do **D**, then **E** on a couple of rules, before **A**.
+
+### A. Everything that fired in the last 90 days
+
+The main use. For every enabled AIE rule that raised an alarm in the window, the tool takes the **newest alarm with drilldown logs** and creates one Echo use case from it, titled with the alarm name. Rules that already have a use case with that title in Echo are skipped.
 
 ```powershell
-.\Build-EchoCoverage.ps1 -SqlServer localhost -LrApiBaseUrl https://localhost:8501 `
-    -LookbackDays 90 -StopAfter Alarms -SkipCertificateCheck
+.\Build-EchoCoverage.ps1 @c                      # default window: 90 days
+.\Build-EchoCoverage.ps1 @c -LookbackDays 30     # or any other window
 ```
 
-**2. Dry run on a couple of rules (builds everything, sends nothing to Echo)**
+A window longer than LogRhythm keeps alarms for finds nothing extra.
+
+### B. One rule or a few rules
+
+`-RuleFilter` takes AIE rule names or IDs, with wildcards. It works exactly like A, limited to the rules you name: the newest alarm with drilldown logs is used (up to 5 recent alarms are tried; change this with `-MaxAlarmsPerRule`).
 
 ```powershell
-.\Build-EchoCoverage.ps1 -SqlServer localhost -LrApiBaseUrl https://localhost:8501 `
-    -EchoBaseUrl https://localhost:33333 -RuleFilter '*Brute*' -DryRun -SkipCertificateCheck
+.\Build-EchoCoverage.ps1 @c -RuleFilter 'AIE: Brute Force Login'      # one rule, by name
+.\Build-EchoCoverage.ps1 @c -RuleFilter '1000000123'                   # one rule, by AIE rule ID
+.\Build-EchoCoverage.ps1 @c -RuleFilter '*Brute*', '*Malware*'         # several, by wildcard
 ```
 
-**3. Create the use cases**
+### C. One specific alarm
+
+When you want a particular alarm rather than the newest one for its rule, use the two Lab scripts with the alarm ID from the LogRhythm alarm list. They run one stage at a time and pause so you can check each step.
 
 ```powershell
-.\Build-EchoCoverage.ps1 -SqlServer localhost -LrApiBaseUrl https://localhost:8501 `
-    -EchoBaseUrl https://localhost:33333 -LookbackDays 90 -SkipCertificateCheck
+cd .\Lab
+.\Invoke-LlxLabPoc.ps1 -LrApiBaseUrl https://localhost:8501 -AlarmId 123456 -LicenseID 1 `
+    -EchoBaseUrl https://localhost:33333 -SkipCertificateCheck      # drilldown -> .llx -> Echo decodes it
+.\New-EchoUseCaseFromLab.ps1 -SkipCertificateCheck                  # creates the use case, titled with the alarm name
 ```
 
-Results are written to `EchoCoverage_<date>_<time>\`. Open `coverage-report.html`.
+Limitation: the Lab scripts put **one log source type** in the use case. If the alarm's logs span several types, they keep the most common one (or the one you pass with `-MsgSourceTypeID`) and tell you. Options A and B have no such limit.
+
+### D. See which rules fired (read-only)
+
+Lists the enabled AIE rules and checks which fired, without fetching logs or contacting Echo. The report shows fired or didn't fire for every rule.
+
+```powershell
+.\Build-EchoCoverage.ps1 @c -StopAfter Alarms
+```
+
+### E. Preview: nothing created in Echo
+
+Does everything except create use cases (it only reads Echo's type list and existing titles): fetches the logs, and writes one `.llx` per rule to `llx\` and the exact Echo payloads to `echo\`. You can import the `.llx` files into Echo by hand if you prefer.
+
+```powershell
+.\Build-EchoCoverage.ps1 @c -DryRun
+.\Build-EchoCoverage.ps1 @c -DryRun -RuleFilter '*Brute*'      # combine with any filter
+```
+
+### F. Anonymised use cases
+
+Before the `.llx` is written, consistently replaces IP addresses, e-mail addresses, Windows user, host and domain fields, plus any hosts or terms you list. Useful for a demo Echo or for sharing with another team. The run folder's `anonymisation-map.csv` reverses it, so keep that private.
+
+```powershell
+.\Build-EchoCoverage.ps1 @c -Anonymise -AnonymiseDomain 'corp.example' -AnonymiseTermsFile .\Examples\anonymise-terms-example.txt
+```
+
+### G. Top up or continue
+
+- **Top up:** run A again later. Use cases that already exist (same title) are skipped, so only newly fired rules are added. Add `-ExistingUseCase Duplicate` to create them again anyway.
+- **Continue:** if a run was interrupted (for example Echo went down), finish it without redoing completed work:
+
+```powershell
+.\Build-EchoCoverage.ps1 @c -RunFolder .\EchoCoverage_20261201_090000 -Resume
+```
+
+### Other situations
+
+| Situation | Option |
+|---|---|
+| No EMDB access | Remove `SqlServer` from `$c` and add `-RulesCsv rules.csv` with `AIERuleID,Name` columns ([example](Examples/rules-example.csv)) |
+| Rules renamed since they fired | `-RenameMapCsv` with `OldName,NewName` columns ([example](Examples/rename-map-example.csv)) |
+| Tell generated use cases apart in Echo | `-TitlePrefix 'Coverage: '` |
+| Rebuild only the report from an earlier run | `-Mode Report -RunFolder <folder>` |
 
 Full instructions, every option and troubleshooting: **[docs/Build-EchoCoverage.md](docs/Build-EchoCoverage.md)**
 
