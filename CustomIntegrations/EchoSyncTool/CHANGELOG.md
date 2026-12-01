@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.2
+
+### Build-EchoCoverage.ps1 1.0.2
+- The report notes any log source type that isn't in Echo's list of types (for example a custom type that exists only on the SIEM), since the replay may fail or not parse.
+- `-EchoImportMode Unpack`: a log keeps its log source type name from the drilldown when Echo's unpack response has none.
+- Drilldown logs with no message text are noted instead of being left out silently.
+
+### Tests
+- New end-to-end test: 16 awkward log shapes (multi-line, XML, JSON, CEF, Unicode and emoji, control characters, a 60,000-character log, and more) must reach Echo byte for byte with their own log source type, in both import modes. Plus a 400-log, 4 MB drilldown. 12/12 pass on Windows PowerShell 5.1.
+
 ## 1.0.1
 
 ### Build-EchoCoverage.ps1 1.0.1

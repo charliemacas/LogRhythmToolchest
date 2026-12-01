@@ -219,7 +219,7 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.0.1'
+$ScriptVersion = '1.0.2'
 $StageOrder = @('Rules', 'Alarms', 'Drilldown', 'Llx', 'Echo')
 
 # =====================================================================================
@@ -610,7 +610,7 @@ function ConvertFrom-Drilldown($Json) {
     $aieRuleId = Get-Prop $dd @('AIERuleID', 'aieRuleId', 'AieRuleID', 'ruleId')
     $blocks = Find-Array $dd @('RuleBlocks', 'ruleBlocks', 'ruleBlockDetails')
     $logs = New-Object System.Collections.Generic.List[object]
-    $aie = 0; $dx = 0; $haveCounts = $false
+    $aie = 0; $dx = 0; $haveCounts = $false; $empty = 0
     $bi = 0
     foreach ($b in $blocks) {
         $bi++
@@ -627,7 +627,7 @@ function ConvertFrom-Drilldown($Json) {
             if ($null -eq $l) { continue }
             $li++
             $msg = if ($l -is [string]) { $l } else { Get-Prop $l $MsgKeys }
-            if (-not $msg) { continue }
+            if (-not $msg) { $empty++; continue }
             $tid = Get-Prop $l $TypeIdKeys
             if ($null -ne $tid -and "$tid" -notmatch '^-?\d+$') { $tid = $null }   # only accept a numeric type ID
             $rbn = Get-Prop $l @('ruleBlockNumber', 'RuleBlockNumber')
@@ -646,7 +646,7 @@ function ConvertFrom-Drilldown($Json) {
         }
     }
     [pscustomobject]@{
-        Blocks = $blocks.Count; Logs = $logs.ToArray(); AieRuleID = $aieRuleId
+        Blocks = $blocks.Count; Logs = $logs.ToArray(); AieRuleID = $aieRuleId; EmptyLogs = $empty
         AieCount = $(if ($haveCounts) { $aie } else { $null }); DxCount = $(if ($haveCounts) { $dx } else { $null })
     }
 }
@@ -963,6 +963,7 @@ function Publish-RuleToEcho($Rule, $Logs, [hashtable]$Existing) {
             for ($i = 0; $i -lt $u.Logs.Count; $i++) {
                 $ul = $u.Logs[$i]; $ol = @($Logs)[$i]
                 if ($null -eq $ul.MsgSourceTypeID) { $ul | Add-Member -NotePropertyName MsgSourceTypeID -NotePropertyValue $ol.MsgSourceTypeID -Force }
+                if (-not $ul.MsgSourceTypeName -and $ol.MsgSourceTypeName) { $ul | Add-Member -NotePropertyName MsgSourceTypeName -NotePropertyValue $ol.MsgSourceTypeName -Force }
                 $ul | Add-Member -NotePropertyName Block -NotePropertyValue $ol.Block -Force
             }
             $sendLogs = $u.Logs
@@ -995,6 +996,11 @@ function Publish-RuleToEcho($Rule, $Logs, [hashtable]$Existing) {
         throw "Echo addLogs failed: HTTP $($r.Status) $((Protect-Text $r.Content) -replace '\s+', ' '). Empty use case $id $(if ($rolled) { 'was removed' } else { 'could NOT be removed - delete it in Echo' })."
     }
     $Rule.EchoLogs = $logPayload.Count
+    if ($script:EchoTypeNames.Count) {
+        $unknown = @($logPayload | Where-Object { $null -ne $_.msg_src_id -and -not $script:EchoTypeNames.ContainsKey([string]$_.msg_src_id) } |
+                ForEach-Object { if ($_.msg_src_name) { '{0} ({1})' -f $_.msg_src_name, $_.msg_src_id } else { [string]$_.msg_src_id } } | Sort-Object -Unique)
+        if ($unknown.Count) { Add-Note $Rule "log source type(s) not in Echo's list, so replay may fail or not parse: $($unknown -join '; ')" }
+    }
     $Existing[$title.ToLowerInvariant()] = $id
 
     # Best-effort verification
@@ -1426,6 +1432,7 @@ foreach ($rule in $todo) {
             if ($null -ne $rule.AieCount -and $null -ne $rule.DxCount -and $rule.DxCount -lt $rule.AieCount) {
                 Add-Note $rule "only $($rule.DxCount) of $($rule.AieCount) triggering logs were retrievable; replay may not reach the rule's threshold"
             }
+            if ($dd.Result.EmptyLogs) { Add-Note $rule "$($dd.Result.EmptyLogs) drilldown log(s) had no message text and were left out" }
             if (@($logs | Where-Object { $null -eq $_.MsgSourceTypeID -or "$($_.MsgSourceTypeID)" -eq '' }).Count) {
                 Add-Note $rule 'some logs have no log source type ID in the drilldown data'
             }

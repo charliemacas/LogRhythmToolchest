@@ -85,6 +85,36 @@ _epo = ("01 15 2026 09:00:00 192.0.2.60 <SYSD:NOTE> 1 2026-01-15T09:00:00.0Z EPO
         "<EPOEvent><MachineInfo><MachineName>host-a</MachineName></MachineInfo><SoftwareInfo><Event><EventID>1000</EventID>"
         "<ThreatName>Example detection:\u00a0synthetic</ThreatName></Event></SoftwareInfo></EPOEvent>  ")
 add_alarm("AIE: ePO Style Rule", 35, [([ddlog(_epo, None, "Syslog - Example ePO", 41, "EPO01", t0)], 1, 1)], rule_id=1011)
+# Log variety: awkward real-world shapes that must reach Echo byte for byte (rule 1012, own test)
+_xml_pretty = ("<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>\r\n  <System>\r\n    <EventID>4688</EventID>\r\n"
+               "    <Computer>WS01.corp.example</Computer>\r\n  </System>\r\n  <EventData>\r\n"
+               "    <Data Name='CommandLine'>cmd.exe /c \"echo %PATH% & dir C:\\Users\\*\" | findstr \"$env:TEMP\"</Data>\r\n  </EventData>\r\n</Event>")
+VARIETY = [
+    ("<14>Dec  1 09:00:00 app01 multi-line stack trace:\nTraceback (most recent call last):\n  File \"x.py\", line 1\nValueError: bad", 1000222, "Syslog - Generic Firewall"),
+    (_xml_pretty, 1000301, "MS Windows Event Logging XML - Security"),
+    ('{"ts":"2026-12-01T09:00:00Z","user":"a\\b","msg":"quote \\" and unicode \u00e9","nested":{"k":[1,2,{"x":null}]}}', 1000222, "Syslog - Generic Firewall"),
+    ("CEF:0|Vendor|Product|1.0|100|Name with \\| pipe|5|src=192.0.2.1 msg=a\\=b c\\d cs1=x\\ny", 1000222, "Syslog - Generic Firewall"),
+    ("\t  leading tabs and spaces, trailing too  \t", 1000222, "Syslog - Generic Firewall"),
+    ("unicode: \u65e5\u672c\u8a9e \u0420\u0443\u0441\u0441\u043a\u0438\u0439 \u0627\u0644\u0639\u0631\u0628\u064a\u0629 caf\u0065\u0301 emoji \U0001F600 \U0001F512 math \U0001D49C", 1000222, "Syslog - Generic Firewall"),
+    ("control chars: bell\x07 esc\x1b[31mred\x1b[0m del\x7f formfeed\x0c vt\x0b end", 1000222, "Syslog - Generic Firewall"),
+    ("html: <script>alert('x')</script> &amp; &lt; \"double\" 'single' `back` </td></tr>", 1000222, "Syslog - Generic Firewall"),
+    ("powershell-ish: $(Get-Date) ${env:USERNAME} @{a=1} {0} {1} %s %d `n `t", 1000222, "Syslog - Generic Firewall"),
+    ("long: " + "".join("%06d " % i for i in range(8571)), 1000222, "Syslog - Generic Firewall"),
+    ("custom type not in Echo", -1000005, "Custom - Example App"),
+    ("type id as a string", "1000111", "Syslog - Generic AV"),
+    ("windows line endings\r\nsecond line\r\nthird line\r\n", 1000222, "Syslog - Generic Firewall"),
+    ("lone CR\rafter CR", 1000222, "Syslog - Generic Firewall"),
+    ("bom at start", 1000222, "Syslog - Generic Firewall"),
+    ("   ", 1000222, "Syslog - Generic Firewall"),
+]
+VARIETY[14] = ("\ufeff" + VARIETY[14][0], VARIETY[14][1], VARIETY[14][2])
+_var = [ddlog(m, tid, tn, 50, "VAR01", t0 + dt.timedelta(seconds=i)) for i, (m, tid, tn) in enumerate(VARIETY)]
+_var.append(ddlog("", 1000222, "Syslog - Generic Firewall", 50, "VAR01", t0 + dt.timedelta(seconds=99)))   # empty: nothing to replay
+add_alarm("AIE: Log Variety Rule", 33, [(_var, len(_var), len(_var))], rule_id=1012)
+# Volume: 400 Windows XML logs of ~5 KB each (drilldown JSON > 4 MB once escaped)
+_big = [ddlog(win_event(4624, "user%03d" % i, "DC02.corp.example", "198.51.100.%d" % (i % 250), iso(t0)) + "<!-- " + "p" * 4500 + " -->",
+              1000301, "MS Windows Event Logging XML - Security", 22, "DC02 XML Security", t0 + dt.timedelta(seconds=i)) for i in range(400)]
+add_alarm("AIE: Large Drilldown Rule", 34, [(_big, 400, 400)], rule_id=1013)
 # Echo rejects these logs
 add_alarm("AIE: Echo Reject Rule", 55, [([ddlog("<14>Nov 26 FAIL_ADDLOGS marker", 1000222, "Syslog - Generic Firewall", 34, "Edge FW", t0)], 1, 1)], rule_id=1005)
 # Not an AIE rule we list

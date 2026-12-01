@@ -226,7 +226,7 @@ Full help: `Get-Help .\Build-EchoCoverage.ps1 -Full`
 Whatever you give it: copied from `-TemplateLlx`, or `-LicenseID`. Echo doesn't check it: a lab test with licence ID `1` imported and replayed fine, and the API route doesn't read the LLX header at all. The field exists because LLX files are also used to submit logs to LogRhythm. Use `-TemplateLlx` with an export from the customer's own deployment so the files carry their real licence ID.
 
 **Do I need to know log source type IDs?**
-No. Each drilldown log carries its log source type (`logSourceType` / `logSourceTypeName`). If only the name is present, the tool looks the ID up in Echo's list of log source types, falling back to the EMDB. Every log keeps its own type, so one use case can mix several log source types.
+No. Each drilldown log carries its log source type (`logSourceType` / `logSourceTypeName`). If only the name is present, the tool looks the ID up in Echo's list of log source types, falling back to the EMDB. Every log keeps its own type, so one use case can mix several log source types. If a log's type isn't in Echo's list (for example a custom log source type created on the SIEM but not on the Echo host), the use case is still created and the report notes the type, because the replay may fail or not parse until Echo knows it. Drilldown logs with no message text are left out and noted.
 
 **Do different log formats matter?**
 The pipeline passes each log through unchanged: syslog headers, XML, multi-line, trailing spaces and non-ASCII characters are all kept. It never splits text, so formats like McAfee ePO (XML with embedded `<Event>` elements) stay intact. What can differ is **parsing on replay**, because Echo uses the LogRhythm Default MPE policy (see below).

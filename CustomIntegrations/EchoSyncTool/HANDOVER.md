@@ -28,10 +28,10 @@
 
 | Item | State |
 |---|---|
-| Version | Build-EchoCoverage 1.0.1, LLX-Tool 1.1.1, Lab scripts (single-alarm quick-start) |
+| Version | Build-EchoCoverage 1.0.2, LLX-Tool 1.1.1, Lab scripts (single-alarm quick-start) |
 | Runtime | Windows PowerShell 5.1 (lab-verified for the Lab scripts and LLX-Tool) and PowerShell 7. Both test suites pass on 5.1 and 7 |
 | Live lab proof | Alarm → drilldown REST → LLX → Echo unpack → use case created via API (titled with alarm name) → replay → logs landed and parsed with the same MPE rule/metadata as the originals |
-| Tests | 11/11 end-to-end (mock), 19/19 LLX-Tool |
+| Tests | 12/12 end-to-end (mock), 19/19 LLX-Tool |
 | Not yet proven live | The full multi-rule pipeline run on a customer system; EMDB "enabled rules" default query (use `-RulesQuery`/`-RulesCsv` if counts differ); Echo instances that require a login |
 | Dependencies | `LLX-Tool.ps1` 1.1.0+ (JSON input). `System.Data.SqlClient`. |
 
@@ -184,6 +184,8 @@ python3 Tests/MockServers/mock_lr_echo.py --cert cert.pem --key key.pem --lr-por
 | 1009 | Name collides with 1001 after stripping `AIE:`; must **not** steal 1001's alarms |
 | 1010 | Drilldown logs carry only `logSourceTypeName`. The ID must be looked up from Echo's types. |
 | 1011 | ePO-style syslog: an embedded `<Event>` element, a non-breaking space, a BOM character and trailing spaces. Must arrive in Echo byte-identical. |
+| 1012 | Log variety (own test, both `-EchoImportMode`s): multi-line (LF, CRLF, lone CR), pretty-printed Windows XML, JSON, CEF escapes, tabs and edge whitespace, CJK/Cyrillic/Arabic/combining marks/emoji, control characters, HTML/script text, PowerShell-like `$()`/`{0}` text, a 60,000-character log, a leading BOM, whitespace-only, a type ID sent as a string, a custom type (-1000005) Echo doesn't know, and an empty log. Every non-empty log must arrive byte-identical with its own type; the unknown type and the empty log must be noted. |
+| 1013 | 400 Windows XML logs of ~5 KB each (drilldown response over 4 MB). |
 
 The mock's Echo `unpackLLXFile` really decodes the uploaded LLX (minimal NRBF reader). Its `/mock/state` endpoint exposes what was created.
 

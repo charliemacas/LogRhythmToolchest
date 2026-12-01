@@ -33,12 +33,14 @@ function Test-Case([string]$Name, [scriptblock]$Body) {
 function Assert($c, [string]$m) { if (-not $c) { throw $m } }
 function Get-Report($f) { $h = @{}; Import-Csv (Join-Path $f 'coverage-report.csv') | ForEach-Object { $h[$_.RuleID] = $_ }; $h }
 function Get-MockState {
-    if ($PSVersionTable.PSVersion.Major -ge 7) { return Invoke-RestMethod -Uri "$EchoBaseUrl/mock/state" -SkipCertificateCheck }
-    # Windows PowerShell 5.1 has no -SkipCertificateCheck; the mock uses a throwaway self-signed certificate
+    # Decode UTF-8 ourselves: Windows PowerShell 5.1 would read the mock's JSON as ISO-8859-1
+    $a = @{ Uri = "$EchoBaseUrl/mock/state"; UseBasicParsing = $true }
+    if ($PSVersionTable.PSVersion.Major -ge 7) { $a.SkipCertificateCheck = $true; return ([Text.Encoding]::UTF8.GetString((Invoke-WebRequest @a).RawContentStream.ToArray()) | ConvertFrom-Json) }
+    # 5.1 has no -SkipCertificateCheck; the mock uses a throwaway self-signed certificate
     [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
     $prev = [System.Net.ServicePointManager]::ServerCertificateValidationCallback
     [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
-    try { return Invoke-RestMethod -Uri "$EchoBaseUrl/mock/state" }
+    try { return ([Text.Encoding]::UTF8.GetString((Invoke-WebRequest @a).RawContentStream.ToArray()) | ConvertFrom-Json) }
     finally { [System.Net.ServicePointManager]::ServerCertificateValidationCallback = $prev }
 }
 
@@ -162,6 +164,44 @@ Test-Case 'Report mode rebuilds the report' {
     Remove-Item (Join-Path $f 'coverage-report.html')
     & $S -Mode Report -RunFolder $f 6>$null | Out-Null
     Assert (Test-Path (Join-Path $f 'coverage-report.html')) 'report not rebuilt'
+}
+
+Test-Case 'Every log reaches Echo byte for byte with its own log source type (LLX unpack and direct)' {
+    "AIERuleID,Name`n1012,AIE: Log Variety Rule`n1013,AIE: Large Drilldown Rule" | Set-Content (Join-Path $work 'rules-variety.csv')
+    $v = $common.Clone(); $v.RulesCsv = (Join-Path $work 'rules-variety.csv')
+    $runs = @(@{ Folder = 'variety-unpack'; Prefix = ''; Mode = 'Unpack' }, @{ Folder = 'variety-direct'; Prefix = 'Direct: '; Mode = 'Direct' })
+    foreach ($run in $runs) {
+        $f = Join-Path $work $run.Folder
+        & $S -RunFolder $f @v -EchoCredential $cred -EchoImportMode $run.Mode -TitlePrefix $run.Prefix 6>$null | Out-Null
+        $r = Get-Report $f
+        foreach ($id in '1012', '1013') { Assert ($r[$id].Status -eq 'Created') "$($run.Mode) $id expected Created got $($r[$id].Status): $($r[$id].Detail)" }
+        if ($run.Mode -eq 'Unpack') { Assert ($r['1012'].Notes -match 'Echo unpacked the LLX') 'variety logs did not go through the LLX unpacker' }
+        Assert ($r['1012'].Notes -match "not in Echo's list.*Custom - Example App \(-1000005\)") 'no warning for a log source type Echo does not know'
+        Assert ($r['1012'].Notes -match '1 drilldown log\(s\) had no message text') 'empty log dropped silently'
+        $st = Get-MockState
+        foreach ($id in '1012', '1013') {
+            $raw = Get-ChildItem (Join-Path $f 'drilldown') -Filter "${id}_*.json" | Where-Object { $_.Name -notmatch 'logs\.json$' } | Select-Object -First 1
+            $dd = [IO.File]::ReadAllText($raw.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json
+            $expected = @(($dd.Data.DrillDownResults.RuleBlocks[0].DrillDownLogs | ConvertFrom-Json) | Where-Object { $_.logMessage -ne '' })
+            $title = $run.Prefix + $(if ($id -eq '1012') { 'AIE: Log Variety Rule' } else { 'AIE: Large Drilldown Rule' })
+            $uc = @($st.usecases | Where-Object { $_.title -eq $title })
+            Assert ($uc.Count -eq 1) "use case '$title' missing"
+            $got = @($st.logs | Where-Object { $_.owner_id -eq $uc[0].id } | Sort-Object play_order)
+            Assert ($got.Count -eq $expected.Count) "$title has $($got.Count) logs, expected $($expected.Count)"
+            for ($i = 0; $i -lt $got.Count; $i++) {
+                $e = $expected[$i]
+                if (-not [string]::Equals([string]$got[$i].log, [string]$e.logMessage, [StringComparison]::Ordinal)) {
+                    $a = [string]$got[$i].log; $x = [string]$e.logMessage; $p = 0
+                    while ($p -lt [Math]::Min($a.Length, $x.Length) -and $a[$p] -eq $x[$p]) { $p++ }
+                    throw "$($run.Mode) ${title} log $($i + 1) altered at char $p (len $($a.Length) vs $($x.Length))"
+                }
+                Assert ([int]$got[$i].msg_src_id -eq [int]$e.logSourceType) "$($run.Mode) ${title} log $($i + 1): type $($got[$i].msg_src_id), expected $($e.logSourceType)"
+                Assert ([string]$got[$i].msg_src_name) "$($run.Mode) ${title} log $($i + 1): no type name"
+            }
+        }
+        $h = [IO.File]::ReadAllText((Join-Path $f 'coverage-report.html'), [Text.Encoding]::UTF8)
+        Assert ($h -notmatch "<script>alert") 'log text not HTML-encoded in the report'
+    }
 }
 
 $results | Format-Table -AutoSize -Wrap | Out-String -Width 200 | Write-Host
