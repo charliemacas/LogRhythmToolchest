@@ -286,7 +286,8 @@ function Get-DefaultMailTemplate {
       <tr style="border-bottom:1px solid #e5e7eb"><td>&nbsp;&nbsp;Raised an alarm in the last %%STALE_DAYS%% days</td><td align="right"><b>%%RULES_ACTIVE%%</b></td></tr>
       <tr style="border-bottom:1px solid #e5e7eb"><td>&nbsp;&nbsp;Gone quiet</td><td align="right"><b>%%RULES_QUIET%%</b></td></tr>
       <tr style="border-bottom:1px solid #e5e7eb"><td>&nbsp;&nbsp;No alarm on record</td><td align="right"><b>%%RULES_NO_ALARM%%</b></td></tr>
-      <tr><td>&nbsp;&nbsp;Alarming off</td><td align="right"><b>%%RULES_ALARMING_OFF%%</b></td></tr>
+      <tr style="border-bottom:1px solid #e5e7eb"><td>&nbsp;&nbsp;Alarming off</td><td align="right"><b>%%RULES_ALARMING_OFF%%</b></td></tr>
+      <tr><td>Enabled rules with no technique ID (not counted in coverage)</td><td align="right"><b>%%RULES_UNTAGGED%%</b></td></tr>
     </table>
   </td></tr>
   <tr><td style="padding:16px 24px 0 24px;font-size:13px">
@@ -1467,7 +1468,7 @@ if ($sendMail) {
         '%%COVERED_PCT%%' = $kpis.parentsCoveredPct; '%%COVERED_TECHNIQUES%%' = $kpis.parentsCoveredInclSubs; '%%TOTAL_TECHNIQUES%%' = $kpis.parentsTotal
         '%%SUBS_VALIDATED%%' = $kpis.subsValidated; '%%SUBS_COVERED%%' = $kpis.subsCovered; '%%SUBS_TOTAL%%' = $kpis.subsTotal
         '%%RULES_ENABLED%%' = $kpis.enabledRules; '%%RULES_ACTIVE%%' = $kpis.rulesActive; '%%RULES_QUIET%%' = $kpis.rulesQuiet
-        '%%RULES_NO_ALARM%%' = $kpis.rulesNeverFired; '%%RULES_ALARMING_OFF%%' = $kpis.rulesUnknown; '%%STALE_DAYS%%' = $StaleDays
+        '%%RULES_NO_ALARM%%' = $kpis.rulesNeverFired; '%%RULES_ALARMING_OFF%%' = $kpis.rulesUnknown; '%%RULES_UNTAGGED%%' = $kpis.noMitreTag; '%%STALE_DAYS%%' = $StaleDays
         '%%CHANGES%%' = $changeHtml; '%%DATA_NOTES%%' = $notesHtml
     }
     $template = if ($MailTemplateFile) { [IO.File]::ReadAllText((Resolve-Path $MailTemplateFile)) } else { Get-DefaultMailTemplate }

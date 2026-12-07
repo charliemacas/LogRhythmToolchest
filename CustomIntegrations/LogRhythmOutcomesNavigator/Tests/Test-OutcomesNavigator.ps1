@@ -172,6 +172,7 @@ try {
     Assert-Equal 'Word briefing opens with SOC performance, before the coverage sections' $true ((& $at 'SOC PERFORMANCE') -gt 0 -and (& $at 'SOC PERFORMANCE') -lt (& $at 'SITUATION REPORT'))
     Assert-Equal 'Word briefing has MTTD and MTTR' $true ($document.Contains('00:11:03') -and $document.Contains('00:28:01'))
     Assert-Equal 'Word briefing has the daily, priority, analyst and slowest tables' $true ($document.Contains('DAILY ACTIVITY') -and $document.Contains('ALARMS BY PRIORITY') -and $document.Contains('ANALYST ACTIONS') -and $document.Contains('SLOWEST FIRST RESPONSES'))
+    Assert-Equal 'Word briefing lists the untagged rule' $true ($document.Contains('RULE WITH NO TECHNIQUE ID') -and $document.Contains('Untagged correlation rule'))
     Assert-Equal 'platform health sections come after the validation plan' $true ((& $at 'DETECTION HEALTH') -gt (& $at 'VALIDATION PLAN'))
 }
 finally { $zip.Dispose() }
@@ -185,6 +186,7 @@ if ($eml.Count) {
     Assert-Equal 'email attaches the Word briefing' $true ($mailText -match 'mitre_coverage_briefing_\d')
     Assert-Equal 'email template has no tokens left' 0 ([regex]::Matches($mailText, '%%[A-Z_]+%%').Count)
     $decoded = [regex]::Replace(($mailText -replace "=`r?`n", ''), '=([0-9A-F]{2})', { param($m) [char][Convert]::ToInt32($m.Groups[1].Value, 16) })
+    Assert-Equal 'email has the untagged rule count' $true ($decoded -match 'no technique ID \(not counted in coverage\)</td><td align="right"><b>1</b>')
     Assert-Equal 'email has the SOC performance tiles' $true ($decoded.Contains('SOC PERFORMANCE') -and $decoded.Contains('00:11:03') -and $decoded.Contains('00:28:01'))
 }
 

@@ -207,6 +207,7 @@ Then add `-SmtpCredentialFile C:\LogRhythm\Scripts\smtp.cred -SmtpPort 587 -Smtp
 | `%%RULES_ENABLED%%`, `%%RULES_ACTIVE%%`, `%%RULES_QUIET%%`, `%%RULES_NO_ALARM%%`, `%%RULES_ALARMING_OFF%%` | Rule health |
 | `%%CHANGES%%` | What changed since the last run, as HTML |
 | `%%DATA_NOTES%%` | Warnings about the data, as HTML |
+| `%%RULES_UNTAGGED%%` | Enabled rules with no technique ID in the name, which don't count towards coverage |
 | `%%REPORT_TITLE%%`, `%%SOC_SECTION%%` | Heading for the email, and the built-in SOC performance block as HTML (empty with `-NoSoc`) |
 | `%%SOC_DAYS%%` | Days covered by the SOC figures |
 | `%%MTTD%%`, `%%MTTD_DELTA%%`, `%%MTTR%%`, `%%MTTR_DELTA%%` | Mean times as HH:MM:SS, and the change on the previous period |

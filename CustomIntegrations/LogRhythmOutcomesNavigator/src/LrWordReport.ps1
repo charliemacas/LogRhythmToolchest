@@ -523,6 +523,19 @@ function Build-LrWordReport([string]$Path, [hashtable]$Ctx) {
         $rows = @($quiet | Select-Object -First 10 | ForEach-Object { , @($_.name, $_.last.Substring(0, 10), "$($_.days)d", $_.times, ($_.techniques -join ', ')) })
         & $add (New-DataTable @('Rule', 'Last alarm', 'Silent', 'Alarms', 'Techniques') $rows @(3.2, 0.9, 0.55, 0.62, 1.8) @(1, 2, 3, 4))
     }
+    # Enabled rules with no technique ID: a work list for tagging. Rules that raise alarms come first, as they are proven detections the score leaves out.
+    $untagged = @($enabled | Where-Object { @($_.issues | Where-Object { $_ -match '^No technique ID' }).Count } |
+        Sort-Object @{ Expression = { [int]$_.times }; Descending = $true }, @{ Expression = { $_.name } })
+    if ($untagged.Count) {
+        $statusText = @{ Active = 'Active'; Quiet = 'Gone quiet'; NeverFired = 'No alarm on record'; Unknown = 'Alarming off'; Suspended = 'Suspended' }
+        $firing = @($untagged | Where-Object { $_.status -eq 'Active' }).Count
+        $lead = "**$(Get-Plural $untagged.Count 'enabled rule has' 'enabled rules have') no technique ID in the name**, so $(if ($untagged.Count -eq 1) { 'it does' } else { 'they do' }) not count towards coverage."
+        if ($firing) { $lead += " $(Get-Plural $firing 'of them is' 'of them are') raising alarms: proven detections that the Coverage Score leaves out until $(if ($firing -eq 1) { 'it is' } else { 'they are' }) tagged." }
+        & $add (New-RichPara $lead @{ before = 6; keep = $true })
+        $rows = @($untagged | Select-Object -First 15 | ForEach-Object { , @($_.name, $(if ($statusText.ContainsKey([string]$_.status)) { $statusText[[string]$_.status] } else { [string]$_.status }), $_.times, $(if ($_.last) { ([string]$_.last).Substring(0, 10) } else { '-' })) })
+        & $add (New-DataTable @('Rule with no technique ID', 'Status', 'Alarms', 'Last alarm') $rows @(4.2, 1.27, 0.7, 0.9) @(2, 3))
+        if ($untagged.Count -gt 15) { & $add (New-TextPara "... and $($untagged.Count - 15) more. The Rules tab of the HTML report lists them all (filter: No technique ID)." @{ size = 8.5; colour = $muted } @{ after = 6 }) }
+    }
 
     # ---------------- Log sources
     $dark = @()
@@ -569,7 +582,7 @@ function Build-LrWordReport([string]$Path, [hashtable]$Ctx) {
         $actions.Add(@('Close the highest-threat gaps', "Build or enable content for $(Join-Names @($uncovered | ForEach-Object { "$($_.name) ($($_.id))" }))$target."))
     }
     if ($retiredRules.Count -or $badRules.Count) { $actions.Add(@('Correct rule names', "Update the rule names with retired, incomplete or unknown technique IDs ($($retiredRules.Count + $badRules.Count)). The Rules tab of the HTML report lists each one.")) }
-    if ($k.noMitreTag) { $actions.Add(@('Tag untagged rules', "Add a technique ID to the names of the enabled rules that have none ($($k.noMitreTag)).")) }
+    if ($k.noMitreTag) { $actions.Add(@('Tag untagged rules', "Add a technique ID to the names of the enabled rules that have none ($($k.noMitreTag)), listed under Detection health. Start with the ones raising alarms: they are working detections the score does not count yet.")) }
     $actions.Add(@('Track it', 'Re-run this report on a schedule (for example weekly) so rules that stop firing are caught within days, not discovered during an incident.'))
     $i = 0
     foreach ($a in $actions) {
