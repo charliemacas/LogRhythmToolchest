@@ -137,6 +137,10 @@
 .PARAMETER MailTemplateFile
     HTML file to use as the email body instead of the built-in template. See the README for the tokens.
 
+.PARAMETER LogoFile
+    Company logo (PNG or JPG) to show in the email and at the top of the HTML report. In the email it is embedded
+    in the message, so it shows in Outlook without downloading pictures. About 200 x 60 pixels works well.
+
 .PARAMETER MailPickupFolder
     Write the email as an .eml file to this folder instead of sending it, to preview the template. Open the file in Outlook.
 
@@ -193,7 +197,8 @@ param(
     [string[]]$MailCc = @(),
     [string]$MailSubject = '',
     [string]$MailTemplateFile = '',
-    [string]$MailPickupFolder = ''
+    [string]$MailPickupFolder = '',
+    [string]$LogoFile = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -226,6 +231,15 @@ function Send-LrReportMail([string]$Subject, [string]$BodyHtml, [string[]]$Attac
         $message.Body = $BodyHtml
         $message.BodyEncoding = [Text.Encoding]::UTF8
         $message.BodyTransferEncoding = [Net.Mime.TransferEncoding]::QuotedPrintable
+        if ($script:Logo) {
+            # Embedded as an inline part referenced by cid:, because Outlook does not show data: images
+            $view = [Net.Mail.AlternateView]::CreateAlternateViewFromString($BodyHtml, [Text.Encoding]::UTF8, 'text/html')
+            $view.TransferEncoding = [Net.Mime.TransferEncoding]::QuotedPrintable
+            $logoPart = New-Object Net.Mail.LinkedResource((New-Object IO.MemoryStream (, $script:Logo.bytes)), $script:Logo.mime)
+            $logoPart.ContentId = 'companylogo'
+            $view.LinkedResources.Add($logoPart)
+            $message.AlternateViews.Add($view)
+        }
         foreach ($f in $Attachments) { $message.Attachments.Add((New-Object System.Net.Mail.Attachment $f)) }
         if ($MailPickupFolder) {
             New-Item -ItemType Directory -Force -Path $MailPickupFolder | Out-Null
@@ -252,10 +266,11 @@ function Get-DefaultMailTemplate {
 <body style="margin:0;padding:0;background:#f3f4f6;font-family:Segoe UI,Arial,sans-serif;color:#1f2937">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6"><tr><td align="center" style="padding:24px 12px">
 <table role="presentation" width="640" cellpadding="0" cellspacing="0" style="max-width:640px;background:#ffffff;border:1px solid #e5e7eb">
+%%LOGO_ROW%%
   <tr><td style="background:#0b1220;padding:20px 24px;border-bottom:4px solid #22c55e">
     <div style="font-size:11px;letter-spacing:1px;color:#22c55e;font-weight:bold">LOGRHYTHM OUTCOMES NAVIGATOR</div>
     <div style="font-size:20px;color:#ffffff;font-weight:bold;margin-top:4px">%%REPORT_TITLE%%: %%DEPLOYMENT%%</div>
-    <div style="font-size:12px;color:#9ca3af;margin-top:4px">Generated %%GENERATED%% &bull; Sector: %%SECTOR%%</div>
+    <div style="font-size:12px;color:#9ca3af;margin-top:4px">%%REPORT_PERIOD_LINE%%Generated %%GENERATED%% &bull; Sector: %%SECTOR%%</div>
   </td></tr>
 %%SOC_SECTION%%
   <tr><td style="padding:20px 24px 4px 24px">
@@ -348,6 +363,22 @@ if ($SqlCredentialFile -and -not $FromRaw) {
     catch { throw "Could not read $SqlCredentialFile. It can only be read by the Windows account that created it, on the same computer: run -SaveSqlCredential again as the account that runs this job. ($($_.Exception.Message))" }
     if (-not $SqlUser) { $SqlUser = $sqlCredential.UserName }
     $script:SqlPassword = ConvertFrom-SecureText $sqlCredential.Password
+}
+$script:Logo = $null
+if ($LogoFile) {
+    if (-not (Test-Path $LogoFile)) { throw "Logo file not found: $LogoFile" }
+    $ext = [IO.Path]::GetExtension($LogoFile).ToLowerInvariant()
+    $mime = @{ '.png' = 'image/png'; '.jpg' = 'image/jpeg'; '.jpeg' = 'image/jpeg' }[$ext]
+    if (-not $mime) { throw "-LogoFile must be a PNG or JPG file: $LogoFile" }
+    $bytes = [IO.File]::ReadAllBytes((Resolve-Path $LogoFile).Path)
+    $width = 0; $height = 0
+    try {
+        Add-Type -AssemblyName System.Drawing
+        $ms = New-Object IO.MemoryStream (, $bytes)
+        $img = [Drawing.Image]::FromStream($ms); $width = $img.Width; $height = $img.Height; $img.Dispose(); $ms.Dispose()
+    }
+    catch { }
+    $script:Logo = @{ bytes = $bytes; mime = $mime; width = $width; height = $height }
 }
 $sendMail = [bool]($SmtpServer -or $MailPickupFolder)
 $mailCredential = $null
@@ -640,7 +671,8 @@ function Get-SqlSocMetrics {
         # MTTD: alarm generated to first opened by an analyst. MTTR: generated to closed, leaving out auto-closed alarms. AI Engine alarms only.
         $rows = & $run 'mtt' 'MTTD and MTTR' ("SELECT AVG(CASE WHEN $cur AND $opened THEN CAST(DATEDIFF(SECOND, AM.GeneratedOn, AM.OpenedOn) AS float) END) AS MttdCur, " +
             "AVG(CASE WHEN $prv AND $opened THEN CAST(DATEDIFF(SECOND, AM.GeneratedOn, AM.OpenedOn) AS float) END) AS MttdPrev, " +
-            "SUM(CASE WHEN $cur AND $opened THEN 1 ELSE 0 END) AS MttdN, SUM(CASE WHEN $cur AND AM.OpenedOn IS NULL THEN 1 ELSE 0 END) AS NotOpened, " +
+            "SUM(CASE WHEN $cur AND $opened THEN 1 ELSE 0 END) AS MttdN, SUM(CASE WHEN $cur AND AM.OpenedOn IS NULL AND A.AlarmStatus IN (0, 1, 2, 3) THEN 1 ELSE 0 END) AS NotOpened, " +
+            "SUM(CASE WHEN $cur AND AM.OpenedOn IS NULL AND A.AlarmStatus NOT IN (0, 1, 2, 3) THEN 1 ELSE 0 END) AS ClosedUnopened, " +
             "AVG(CASE WHEN $cur AND $closed THEN CAST(DATEDIFF(SECOND, AM.GeneratedOn, AM.ClosedOn) AS float) END) AS MttrCur, " +
             "AVG(CASE WHEN $prv AND $closed THEN CAST(DATEDIFF(SECOND, AM.GeneratedOn, AM.ClosedOn) AS float) END) AS MttrPrev, " +
             "SUM(CASE WHEN $cur AND $closed THEN 1 ELSE 0 END) AS MttrN " +
@@ -648,7 +680,7 @@ function Get-SqlSocMetrics {
             "JOIN $emdb.[dbo].[AlarmRule] AR WITH (NOLOCK) ON AR.AlarmRuleID = A.AlarmRuleID WHERE $both AND AR.Name LIKE 'AIE%'")
         if ($rows) {
             $r = $rows[0]
-            $k.mttd = & $num $r['MttdCur']; $k.mttdPrev = & $num $r['MttdPrev']; $k.mttdN = [long](& $num $r['MttdN']); $k.notOpened = [long](& $num $r['NotOpened'])
+            $k.mttd = & $num $r['MttdCur']; $k.mttdPrev = & $num $r['MttdPrev']; $k.mttdN = [long](& $num $r['MttdN']); $k.notOpened = [long](& $num $r['NotOpened']); $k.closedUnopened = [long](& $num $r['ClosedUnopened'])
             $k.mttr = & $num $r['MttrCur']; $k.mttrPrev = & $num $r['MttrPrev']; $k.mttrN = [long](& $num $r['MttrN'])
         }
         $rows = & $run 'cases' 'cases' "SELECT SUM(CASE WHEN C.DateCreated >= '$f' THEN 1 ELSE 0 END) AS Cur, SUM(CASE WHEN C.DateCreated < '$f' THEN 1 ELSE 0 END) AS Prev FROM [LogRhythm_CMDB].[dbo].[Case] C WITH (NOLOCK) WHERE C.DateCreated >= '$pf' AND C.DateCreated < '$t'"
@@ -1354,6 +1386,7 @@ $notesHtml = (@($script:DataNotes | ForEach-Object { "<div class=`"datanote`">$(
 
 $html = Get-AssetText 'report_template.html'
 $tokens = [ordered]@{
+    '%%CUSTOMER_LOGO%%' = $(if ($script:Logo) { "<img class=`"custlogo`" src=`"data:$($script:Logo.mime);base64,$([Convert]::ToBase64String($script:Logo.bytes))`" alt=`"$(ConvertTo-Html $Deployment)`" />" } else { '' })
     '%%REGION%%' = (ConvertTo-Html $Deployment); '%%VERSION%%' = $script:Version; '%%DEFAULT_SECTOR%%' = (ConvertTo-JsonText ([string]$sectorName))
     '%%REPORT_ID%%' = (ConvertTo-JsonText "$safeDeployment-$generated"); '%%LOGO_SRC%%' = $logoSrc; '%%GENERATED%%' = (ConvertTo-Html $generated)
     '%%STALE%%' = [string]$StaleDays; '%%ALARM_DAYS%%' = [string]$AlarmDays; '%%COMPARE_META%%' = $compareMeta; '%%CHANGE_COUNT%%' = $changeCount
@@ -1445,7 +1478,8 @@ if ($sendMail) {
                  (& $tile 'ALARMS' (Format-SocCount $sk['alarms']) $dAlarms '#3b82f6') + (& $tile 'CASES' (Format-SocCount $sk['cases']) $dCases '#8b5cf6')
         $facts = @("<b>$($sk['perDay'])</b> alarms a day")
         if ($null -ne $sk['openNow']) { $facts += "<b>$($sk['openNow'])</b> still open" }
-        if ($null -ne $sk['notOpened']) { $facts += "<b>$($sk['notOpened'])</b> AI Engine alarms not yet opened" }
+        if ($sk['notOpened']) { $facts += "<b>$($sk['notOpened'])</b> AI Engine alarms awaiting first response" }
+        if ($sk['closedUnopened']) { $facts += "<b>$($sk['closedUnopened'])</b> closed without being opened" }
         if ($null -ne $sk['logs']) { $facts += "<b>$(& $enc (Format-SocCount $sk['logs']))</b> logs processed" }
         $socHtml = "  <tr><td style=`"padding:20px 20px 4px 20px`">`n" +
             "    <div style=`"font-size:11px;color:#6b7280;font-weight:bold;letter-spacing:1px;margin:0 4px 8px 4px`">SOC PERFORMANCE &bull; LAST $SocDays DAYS</div>`n" +
@@ -1454,8 +1488,23 @@ if ($sendMail) {
             "    <div style=`"font-size:11px;color:#9ca3af;margin:4px 4px 0 4px`">MTTD: AI Engine alarm generated to first opened by an analyst. MTTR: generated to closed, not counting auto-closed alarms.</div>`n" +
             "  </td></tr>"
     }
+    # Reporting period, for example "30 Nov to 7 Dec 2026"
+    $periodText = ''
+    if ($socOk) {
+        $pFrom = ConvertTo-UtcDate (Get-Field $soc 'from'); $pTo = ConvertTo-UtcDate (Get-Field $soc 'to')
+        $inv = [Globalization.CultureInfo]::InvariantCulture
+        $periodText = if ($pFrom.Year -eq $pTo.Year) { "$($pFrom.ToString('d MMM', $inv)) to $($pTo.ToString('d MMM yyyy', $inv))" } else { "$($pFrom.ToString('d MMM yyyy', $inv)) to $($pTo.ToString('d MMM yyyy', $inv))" }
+    }
+    $reportName = if ($SocDays -eq 7) { 'Weekly SOC Report' } else { 'SOC Report' }
+    $logoRow = ''
+    if ($script:Logo) {
+        $size = if ($script:Logo.height) { " height=`"40`" width=`"$([int][math]::Round(40 * $script:Logo.width / $script:Logo.height))`"" } else { ' height="40"' }
+        $logoRow = "  <tr><td style=`"background:#ffffff;padding:14px 24px;border-bottom:1px solid #e5e7eb`"><img src=`"cid:companylogo`"$size alt=`"$(& $enc $Deployment)`" style=`"display:block;border:0;height:40px`"></td></tr>"
+    }
     $mailTokens = [ordered]@{
-        '%%REPORT_TITLE%%' = $(if ($socOk) { 'SOC performance and detection coverage' } else { 'MITRE ATT&amp;CK coverage' }); '%%SOC_SECTION%%' = $socHtml; '%%SOC_DAYS%%' = $SocDays
+        '%%REPORT_TITLE%%' = $(if ($socOk) { $reportName } else { 'MITRE ATT&amp;CK coverage' }); '%%SOC_SECTION%%' = $socHtml; '%%SOC_DAYS%%' = $SocDays
+        '%%REPORT_PERIOD%%' = $periodText; '%%REPORT_PERIOD_LINE%%' = $(if ($periodText) { "$periodText &bull; " } else { '' }); '%%LOGO_ROW%%' = $logoRow
+        '%%ALARMS_CLOSED_UNOPENED%%' = $(if ($null -ne $sk['closedUnopened']) { $sk['closedUnopened'] } else { '-' })
         '%%MTTD%%' = (Format-SocDuration $sk['mttd']); '%%MTTD_DELTA%%' = (& $enc $dMttd.text); '%%MTTR%%' = (Format-SocDuration $sk['mttr']); '%%MTTR_DELTA%%' = (& $enc $dMttr.text)
         '%%ALARMS%%' = (Format-SocCount $sk['alarms']); '%%ALARMS_DELTA%%' = (& $enc $dAlarms.text); '%%ALARMS_PER_DAY%%' = $(if ($null -ne $sk['perDay']) { $sk['perDay'] } else { '-' })
         '%%ALARMS_OPEN%%' = $(if ($null -ne $sk['openNow']) { $sk['openNow'] } else { '-' }); '%%ALARMS_NOT_OPENED%%' = $(if ($null -ne $sk['notOpened']) { $sk['notOpened'] } else { '-' })
@@ -1473,7 +1522,7 @@ if ($sendMail) {
     }
     $template = if ($MailTemplateFile) { [IO.File]::ReadAllText((Resolve-Path $MailTemplateFile)) } else { Get-DefaultMailTemplate }
     $subjectText = if ($MailSubject) { $MailSubject }
-        elseif ($socOk) { 'SOC report: %%DEPLOYMENT%% - MTTD %%MTTD%%, MTTR %%MTTR%%, ATT&CK validated score %%VALIDATED_SCORE%%/100 - ' + $now.ToString('yyyy-MM-dd') }
+        elseif ($socOk) { "$reportName - %%REPORT_PERIOD%%" }
         else { 'MITRE ATT&CK coverage: %%DEPLOYMENT%% - validated score %%VALIDATED_SCORE%%/100 - ' + $now.ToString('yyyy-MM-dd') }
     foreach ($k in $mailTokens.Keys) { $template = $template.Replace($k, [string]$mailTokens[$k]); $subjectText = $subjectText.Replace($k, [Net.WebUtility]::HtmlDecode([string]$mailTokens[$k])) }
     $attachments = @($htmlPath, $wordPath | Where-Object { $_ -and (Test-Path $_) })

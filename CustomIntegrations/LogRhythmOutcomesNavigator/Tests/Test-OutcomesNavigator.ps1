@@ -42,7 +42,7 @@ function New-FakeSocTable([string]$Name) {
     $days = @(7..0 | ForEach-Object { $today.AddDays(-$_) })
     switch ($Name) {
         'totals' { return New-FakeTable @(@('Cur', [int]), @('Prev', [int]), @('OpenNow', [int])) @(, @(670, 640, 12)) }
-        'mtt' { return New-FakeTable @(@('MttdCur', [double]), @('MttdPrev', [double]), @('MttdN', [int]), @('NotOpened', [int]), @('MttrCur', [double]), @('MttrPrev', [double]), @('MttrN', [int])) @(, @(663.0, 720.0, 600, 3, 1681.0, 1500.0, 500)) }
+        'mtt' { return New-FakeTable @(@('MttdCur', [double]), @('MttdPrev', [double]), @('MttdN', [int]), @('NotOpened', [int]), @('ClosedUnopened', [int]), @('MttrCur', [double]), @('MttrPrev', [double]), @('MttrN', [int])) @(, @(663.0, 720.0, 600, 3, 118, 1681.0, 1500.0, 500)) }
         'cases' { return New-FakeTable @(@('Cur', [int]), @('Prev', [int])) @(, @(63, 55)) }
         'logs' { return New-FakeTable @(@('Cur', [long]), @('Prev', [long])) @(, @([long]3400000000, [long]3600000000)) }
         'dailyAlarms' { $n = 118, 121, 125, 100, 123, 30, 20, 33; return New-FakeTable @(@('Day', [datetime]), @('N', [long])) @(for ($i = 0; $i -lt 8; $i++) { , @($days[$i], [long]$n[$i]) }) }
@@ -112,9 +112,11 @@ function Assert-Equal($Name, $Expected, $Actual) {
 }
 
 Write-Host "Running the script against the stand-in database ..."
+# A stand-in company logo: a 1x1 PNG
+[IO.File]::WriteAllBytes((Join-Path $work 'logo.png'), [Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='))
 $out = Join-Path $work 'output'
 $mail = Join-Path $work 'mail'
-$log = & powershell -NoProfile -ExecutionPolicy Bypass -File $copy -NoSurface -Deployment 'Test' -Sector 'Financial services' -OutputRoot $out -NoOpen -MailPickupFolder $mail -MailFrom 'siem@example.com' -MailTo 'soc@example.com, ciso@example.com' 2>&1 | ForEach-Object { "$_" }
+$log = & powershell -NoProfile -ExecutionPolicy Bypass -File $copy -NoSurface -Deployment 'Test' -Sector 'Financial services' -OutputRoot $out -NoOpen -LogoFile (Join-Path $work 'logo.png') -MailPickupFolder $mail -MailFrom 'siem@example.com' -MailTo 'soc@example.com, ciso@example.com' 2>&1 | ForEach-Object { "$_" }
 $log | ForEach-Object { Write-Host "    $_" }
 Assert-Equal 'script exit code' 0 $LASTEXITCODE
 Assert-Equal 'alarm history shorter than 90 days is detected' $true (($log -join ' ') -match 'Alarm history only goes back 80 days')
@@ -156,6 +158,7 @@ Assert-Equal 'SOC alarms per day' 95.7 $socKpis.perDay
 
 $html = Get-Content (Get-ChildItem $run.FullName -Filter '*.html').FullName -Raw
 Assert-Equal 'no template placeholders left' 0 ([regex]::Matches($html, '%%[A-Z_]+%%').Count)
+Assert-Equal 'HTML report shows the company logo' $true ($html.Contains('class="custlogo" src="data:image/png;base64,'))
 Assert-Equal 'Focus tab has the sub-technique gaps panel' $true ($html.Contains('function deepenPanel'))
 Assert-Equal 'matrix has the Include unvalidated coverage switch, off by default' $true ($html.Contains('<input type="checkbox" id="allCov" onchange'))
 
@@ -187,6 +190,9 @@ if ($eml.Count) {
     Assert-Equal 'email template has no tokens left' 0 ([regex]::Matches($mailText, '%%[A-Z_]+%%').Count)
     $decoded = [regex]::Replace(($mailText -replace "=`r?`n", ''), '=([0-9A-F]{2})', { param($m) [char][Convert]::ToInt32($m.Groups[1].Value, 16) })
     Assert-Equal 'email has the untagged rule count' $true ($decoded -match 'no technique ID \(not counted in coverage\)</td><td align="right"><b>1</b>')
+    Assert-Equal 'email subject is the weekly report with its period' $true ($mailText -match 'Subject: Weekly SOC Report - \d{1,2} \w{3}( \d{4})? to \d{1,2} \w{3} \d{4}')
+    Assert-Equal 'email embeds the company logo inline' $true ($mailText -match 'Content-ID: <companylogo>' -and $decoded.Contains('cid:companylogo'))
+    Assert-Equal 'email counts alarms closed without being opened' $true ($decoded.Contains('118</b> closed without being opened'))
     Assert-Equal 'email has the SOC performance tiles' $true ($decoded.Contains('SOC PERFORMANCE') -and $decoded.Contains('00:11:03') -and $decoded.Contains('00:28:01'))
 }
 

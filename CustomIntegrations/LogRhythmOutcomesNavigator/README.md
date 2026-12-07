@@ -167,6 +167,7 @@ Each additional rule in the same state adds 5 points within the band. The Covera
 | `-MailFrom`, `-MailTo`, `-MailCc` | | Sender and recipients. Separate several recipients with commas |
 | `-SmtpCredentialFile`, `-SaveSmtpCredential` | | Login for an SMTP server that needs one |
 | `-MailSubject`, `-MailTemplateFile` | built in | Your own subject line or email body |
+| `-LogoFile <file>` | | Company logo (PNG or JPG) for the email and the HTML report. It's embedded in the email, so it shows in Outlook straight away |
 | `-MailPickupFolder <folder>` | | Write the email to a folder as an `.eml` file instead of sending it |
 
 To skip the API token prompt, for example in a scheduled task, use `-ApiTokenFile` or set `LR_API_TOKEN`. Run the report weekly to get useful results in the **Changes** tab.
@@ -208,10 +209,12 @@ Then add `-SmtpCredentialFile C:\LogRhythm\Scripts\smtp.cred -SmtpPort 587 -Smtp
 | `%%CHANGES%%` | What changed since the last run, as HTML |
 | `%%DATA_NOTES%%` | Warnings about the data, as HTML |
 | `%%RULES_UNTAGGED%%` | Enabled rules with no technique ID in the name, which don't count towards coverage |
-| `%%REPORT_TITLE%%`, `%%SOC_SECTION%%` | Heading for the email, and the built-in SOC performance block as HTML (empty with `-NoSoc`) |
+| `%%REPORT_TITLE%%`, `%%SOC_SECTION%%` | Heading for the email (Weekly SOC Report), and the built-in SOC performance block as HTML (empty with `-NoSoc`) |
+| `%%REPORT_PERIOD%%` | The period the SOC figures cover, for example `30 Nov to 7 Dec 2026`. The default subject is `Weekly SOC Report - %%REPORT_PERIOD%%` |
+| `%%LOGO_ROW%%` | The `-LogoFile` logo as an email table row (empty without a logo). In your own template, use `<img src="cid:companylogo">` |
 | `%%SOC_DAYS%%` | Days covered by the SOC figures |
 | `%%MTTD%%`, `%%MTTD_DELTA%%`, `%%MTTR%%`, `%%MTTR_DELTA%%` | Mean times as HH:MM:SS, and the change on the previous period |
-| `%%ALARMS%%`, `%%ALARMS_DELTA%%`, `%%ALARMS_PER_DAY%%`, `%%ALARMS_OPEN%%`, `%%ALARMS_NOT_OPENED%%` | Alarm counts |
+| `%%ALARMS%%`, `%%ALARMS_DELTA%%`, `%%ALARMS_PER_DAY%%`, `%%ALARMS_OPEN%%`, `%%ALARMS_NOT_OPENED%%`, `%%ALARMS_CLOSED_UNOPENED%%` | Alarm counts |
 | `%%CASES%%`, `%%CASES_DELTA%%`, `%%LOGS%%` | Cases created and logs processed |
 
 ### Run it as a scheduled task
@@ -252,7 +255,8 @@ The Word briefing opens with SOC performance, and the email shows the headline f
 | MTTD | Average time from an AI Engine alarm being raised to an analyst first opening it | `LogRhythm_Alarms.dbo.AlarmMetrics` |
 | MTTR | Average time from an AI Engine alarm being raised to it being closed, leaving out auto-closed alarms | `LogRhythm_Alarms.dbo.AlarmMetrics` |
 | Alarms, per day, still open | All alarms raised in the period. Still open means New, Opened, Working or Escalated | `LogRhythm_Alarms.dbo.Alarm` |
-| Not yet opened | AI Engine alarms in the period that no analyst has opened | `LogRhythm_Alarms.dbo.AlarmMetrics` |
+| Awaiting first response | AI Engine alarms in the period that are still open and no analyst has opened | `LogRhythm_Alarms.dbo.AlarmMetrics` |
+| Closed without being opened | AI Engine alarms closed with no analyst opening them first: auto-closed, or closed straight from the alarm list. They aren't in MTTD | `LogRhythm_Alarms.dbo.AlarmMetrics` |
 | Cases | Cases created in the period | `LogRhythm_CMDB.dbo.Case` |
 | Logs processed | Logs processed in the period | `LogRhythm_LogMart.dbo.StatsDeploymentCountsHour` |
 | Alarms by priority | Priority of the AI Engine event behind each alarm: Critical 90+, Very High 75+, High 65+, Medium 50+, Low | `LogRhythm_Events.dbo.Msg` |

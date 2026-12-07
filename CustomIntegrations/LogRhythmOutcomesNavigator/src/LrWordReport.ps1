@@ -225,6 +225,7 @@ function New-LrSocSection([hashtable]$Ctx, [scriptblock]$Add, [scriptblock]$Next
     if ($null -ne $k['mttr']) { $text += "and closed them after **$(Format-SocDuration $k['mttr'])** (MTTR, not counting auto-closed alarms). " }
     elseif ($null -ne $k['mttd']) { $text = $text.TrimEnd(', ') + '. ' }
     if ($k['openNow']) { $text += "**$(Get-Plural ([int]$k['openNow']) 'alarm' 'alarms')** from this period $(if ([int]$k['openNow'] -eq 1) { 'is' } else { 'are' }) still open" + $(if ($k['notOpened']) { ", and **$(Get-Plural ([int]$k['notOpened']) 'AI Engine alarm has' 'AI Engine alarms have')** not been opened yet. " } else { '. ' }) }
+    if ($k['closedUnopened']) { $text += "$(Get-Plural ([int]$k['closedUnopened']) 'AI Engine alarm was' 'AI Engine alarms were') closed without being opened (auto-closed, or closed straight from the alarm list), so $(if ([int]$k['closedUnopened'] -eq 1) { 'it is' } else { 'they are' }) not in MTTD. " }
     if ($null -ne $k['cases']) { $text += "**$(Get-Plural ([int]$k['cases']) 'case was' 'cases were')** created." }
     if ($text) { & $Add (New-RichPara $text.Trim()) }
     & $Add (New-KpiTiles @(
@@ -571,7 +572,7 @@ function Build-LrWordReport([string]$Path, [hashtable]$Ctx) {
     # ---------------- Actions
     & $add (New-SectionHeading (& $nxt) 'Recommended actions' 'Next 30 days')
     $actions = New-Object System.Collections.Generic.List[object]
-    if ($Ctx.soc -and $Ctx.soc['kpis']['notOpened']) { $actions.Add(@('Clear the alarm backlog', "$(Get-Plural ([int]$Ctx.soc['kpis']['notOpened']) 'AI Engine alarm' 'AI Engine alarms') from the last $($Ctx.soc['days']) days $(if ([int]$Ctx.soc['kpis']['notOpened'] -eq 1) { 'has' } else { 'have' }) not been opened by an analyst yet. Triage these first: an alarm nobody has looked at gives no protection.")) }
+    if ($Ctx.soc -and $Ctx.soc['kpis']['notOpened']) { $actions.Add(@('Clear the alarm backlog', "$(Get-Plural ([int]$Ctx.soc['kpis']['notOpened']) 'AI Engine alarm' 'AI Engine alarms') from the last $($Ctx.soc['days']) days $(if ([int]$Ctx.soc['kpis']['notOpened'] -eq 1) { 'is' } else { 'are' }) still open and $(if ([int]$Ctx.soc['kpis']['notOpened'] -eq 1) { 'has' } else { 'have' }) not been looked at by an analyst. Triage these first: an alarm nobody has looked at gives no protection.")) }
     if ($dark.Count) { $actions.Add(@('Restore log sources', "Log source types gone dark: $(Join-Names @($dark | Select-Object -First 3 | ForEach-Object { $_.product })). Check the agent, collection and log forwarding for each, or retire the log sources and rules if the system is gone.")) }
     if ($quiet.Count) { $actions.Add(@('Restore quiet detections', "Investigate the rules that have stopped firing ($($quiet.Count)), starting with $(Join-Names @($quiet | Select-Object -First 3 | ForEach-Object { $_.name })). Confirm the log sources are still sending and parsing.")) }
     if ($noAlarm.Count) { $actions.Add(@('Validate with Echo', "Run Echo replays for the rules with no alarm on record ($($noAlarm.Count)), in the order above. Target: validated coverage from $valPct% towards $covPct%.")) }
