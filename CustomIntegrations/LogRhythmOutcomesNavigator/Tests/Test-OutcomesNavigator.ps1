@@ -36,6 +36,24 @@ function New-FakeTable($Columns, $Rows) {
     foreach ($r in $Rows) { [void]$t.Rows.Add($r) }
     return , $t
 }
+# SOC metrics, one stand-in result per tagged query
+function New-FakeSocTable([string]$Name) {
+    $today = (Get-Date).ToUniversalTime().Date
+    $days = @(7..0 | ForEach-Object { $today.AddDays(-$_) })
+    switch ($Name) {
+        'totals' { return New-FakeTable @(@('Cur', [int]), @('Prev', [int]), @('OpenNow', [int])) @(, @(670, 640, 12)) }
+        'mtt' { return New-FakeTable @(@('MttdCur', [double]), @('MttdPrev', [double]), @('MttdN', [int]), @('NotOpened', [int]), @('MttrCur', [double]), @('MttrPrev', [double]), @('MttrN', [int])) @(, @(663.0, 720.0, 600, 3, 1681.0, 1500.0, 500)) }
+        'cases' { return New-FakeTable @(@('Cur', [int]), @('Prev', [int])) @(, @(63, 55)) }
+        'logs' { return New-FakeTable @(@('Cur', [long]), @('Prev', [long])) @(, @([long]3400000000, [long]3600000000)) }
+        'dailyAlarms' { $n = 118, 121, 125, 100, 123, 30, 20, 33; return New-FakeTable @(@('Day', [datetime]), @('N', [long])) @(for ($i = 0; $i -lt 8; $i++) { , @($days[$i], [long]$n[$i]) }) }
+        'dailyCases' { $n = 3, 13, 13, 7, 10, 10, 4, 3; return New-FakeTable @(@('Day', [datetime]), @('N', [long])) @(for ($i = 0; $i -lt 8; $i++) { , @($days[$i], [long]$n[$i]) }) }
+        'dailyLogs' { return New-FakeTable @(@('Day', [datetime]), @('N', [long])) @(for ($i = 0; $i -lt 8; $i++) { , @($days[$i], [long](400000000 + $i * 10000000)) }) }
+        'priority' { return New-FakeTable @(@('Band', [string]), @('N', [long])) @(, @('Very High', [long]11); , @('High', [long]198); , @('Medium', [long]455); , @('Low', [long]6)) }
+        'analysts' { return New-FakeTable @(@('Analyst', [string]), @('Closed', [int]), @('Opened', [int]), @('Working', [int]), @('Escalated', [int])) @(, @('Analyst One', 222, 52, 32, 0); , @('Analyst Two', 158, 38, 24, 1)) }
+        'slowest' { return New-FakeTable @(@('Name', [string]), @('GeneratedOn', [datetime]), @('Response', [int]), @('Resolution', [int]), @('AlarmStatus', [int])) @(, @('AIE: MULTI_High number of failed logons_T1110.001', $today.AddHours(-30), 5400, 6100, 5); , @('AIE: WIN_Admin password changed_T1098', $today.AddHours(-50), 3700, $null, 1)) }
+        default { throw "Unexpected SOC query: $Name" }
+    }
+}
 function New-FakeConnection {
     $conn = New-Object psobject
     $conn | Add-Member ScriptMethod Dispose { }
@@ -46,6 +64,7 @@ function New-FakeConnection {
         $cmd | Add-Member NoteProperty CommandTimeout 0
         $cmd | Add-Member ScriptMethod ExecuteReader {
             $q = $this.CommandText
+            if ($q -match '^/\* soc:(\w+) \*/') { return , (New-FakeSocTable $Matches[1]).CreateDataReader() }
             if ($q -match "TABLE_NAME = 'Alarm'") {
                 return , (New-FakeTable @(@('COLUMN_NAME', [string]), @('DATA_TYPE', [string])) @(, @('AlarmID', 'bigint'); , @('AlarmRuleID', 'int'); , @('AlarmDate', 'datetime'))).CreateDataReader()
             }
@@ -131,6 +150,9 @@ Assert-Equal 'sub-techniques validated' 3 $kpis.subsValidated
 Assert-Equal 'techniques covered only via a sub-technique' 3 $kpis.parentsViaSubOnly
 Assert-Equal 'rules tagged at sub-technique level' 4 $kpis.subTechniqueTags
 Assert-Equal 'validated-only score is above 0 and below the all-rules score' $true ($kpis.validatedScore -gt 0 -and $kpis.validatedScore -lt $kpis.coverageScore)
+$socKpis = (Get-Content (Join-Path $data 'snapshot.json') -Raw | ConvertFrom-Json).soc.kpis
+Assert-Equal 'SOC alarms in the snapshot' 670 $socKpis.alarms
+Assert-Equal 'SOC alarms per day' 95.7 $socKpis.perDay
 
 $html = Get-Content (Get-ChildItem $run.FullName -Filter '*.html').FullName -Raw
 Assert-Equal 'no template placeholders left' 0 ([regex]::Matches($html, '%%[A-Z_]+%%').Count)
@@ -146,6 +168,11 @@ try {
     [xml]$document | Out-Null
     Assert-Equal 'Word document XML is well formed' $true $true
     Assert-Equal 'Word briefing has the sub-technique section' $true ($document.Contains('SUB-TECHNIQUE DEPTH'))
+    $at = { param($text) $document.IndexOf($text) }
+    Assert-Equal 'Word briefing opens with SOC performance, before the coverage sections' $true ((& $at 'SOC PERFORMANCE') -gt 0 -and (& $at 'SOC PERFORMANCE') -lt (& $at 'SITUATION REPORT'))
+    Assert-Equal 'Word briefing has MTTD and MTTR' $true ($document.Contains('00:11:03') -and $document.Contains('00:28:01'))
+    Assert-Equal 'Word briefing has the daily, priority, analyst and slowest tables' $true ($document.Contains('DAILY ACTIVITY') -and $document.Contains('ALARMS BY PRIORITY') -and $document.Contains('ANALYST ACTIONS') -and $document.Contains('SLOWEST FIRST RESPONSES'))
+    Assert-Equal 'platform health sections come after the validation plan' $true ((& $at 'DETECTION HEALTH') -gt (& $at 'VALIDATION PLAN'))
 }
 finally { $zip.Dispose() }
 
@@ -157,6 +184,8 @@ if ($eml.Count) {
     Assert-Equal 'email attaches the HTML report' $true ($mailText -match 'mitre_coverage_report_\d')
     Assert-Equal 'email attaches the Word briefing' $true ($mailText -match 'mitre_coverage_briefing_\d')
     Assert-Equal 'email template has no tokens left' 0 ([regex]::Matches($mailText, '%%[A-Z_]+%%').Count)
+    $decoded = [regex]::Replace(($mailText -replace "=`r?`n", ''), '=([0-9A-F]{2})', { param($m) [char][Convert]::ToInt32($m.Groups[1].Value, 16) })
+    Assert-Equal 'email has the SOC performance tiles' $true ($decoded.Contains('SOC PERFORMANCE') -and $decoded.Contains('00:11:03') -and $decoded.Contains('00:28:01'))
 }
 
 if ($KeepOutput) { Write-Host "Output kept in $work" } else { Remove-Item $work -Recurse -Force }

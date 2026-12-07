@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - Unreleased
+
+- **SOC performance:** the Word briefing now opens with SOC performance for the last 7 days (`-SocDays`): MTTD, MTTR, alarms per day, cases and logs processed, each compared with the 7 days before. It also has daily activity, alarms by priority, actions per analyst and the slowest first responses. The figures use the definitions of the LogRhythm Grafana alarming dashboard. `-NoSoc` leaves the section out, and `-NoAnalystTable` leaves out the analyst names.
+- **Word briefing order:** SOC performance comes first, then MITRE ATT&CK coverage. Detection health and log sources move down, after the validation plan.
+- **Email:** SOC performance tiles (MTTD, MTTR, alarms, cases, with the change on the previous period) at the top of the built-in template, and new tokens for your own templates. The default subject now gives MTTD and MTTR.
 
 - **Scheduled runs with a SQL login:** `-SaveSqlCredential` saves a SQL login and password to an encrypted file, and `-SqlCredentialFile` reads it, so a scheduled task can use a SQL login without a prompt or a password in an environment variable. `-SaveApiToken` and `-ApiTokenFile` do the same for the Admin API token. Both files use Windows DPAPI, like `-SmtpCredentialFile`, so only the account that saved them, on the same computer, can read them.
 - **One SQL password prompt:** with `-SqlUser` and no saved password, the password is now asked for once per run instead of once for rules and again for alarms.

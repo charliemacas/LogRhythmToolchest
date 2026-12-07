@@ -23,7 +23,8 @@ AIERule table ─► Technique IDs in rule names ─► Alarm history per rule �
 2. **Find technique and sub-technique IDs** in each rule name. Retired ATT&CK IDs are moved to their replacements, and malformed ones are flagged.
 3. **Count each rule's alarms** in `LogRhythm_Alarms.dbo.Alarm`, through the rule's `AlarmRuleID`.
 4. **Read log source health** from the Admin API (optional).
-5. **Score and report** on every ATT&CK technique and sub-technique.
+5. **Read SOC performance** for the last 7 days: MTTD, MTTR, alarms, cases, logs processed, alarm priority, analyst actions and the slowest responses (optional, see [SOC performance](#soc-performance)).
+6. **Score and report** on every ATT&CK technique and sub-technique.
 
 The script only sends SQL `SELECT` statements and API `GET` requests, so it changes nothing in LogRhythm. Alarm queries use `NOLOCK` so they never block alarm processing.
 
@@ -32,7 +33,7 @@ The script only sends SQL `SELECT` statements and API `GET` requests, so it chan
 ## What you need
 
 - **Windows PowerShell 5.1**, which is already on the Platform Manager. Nothing else needs installing, and Office isn't needed.
-- **Read access to `LogRhythmEMDB` and `LogRhythm_Alarms`**, through one of these:
+- **Read access to `LogRhythmEMDB` and `LogRhythm_Alarms`**, plus `LogRhythm_CMDB`, `LogRhythm_LogMart` and `LogRhythm_Events` for the SOC performance figures, through one of these:
   - **A Windows or domain account:** leave out `-SqlUser`. The script signs in as the account running PowerShell, with no password prompt. To use a different domain account, start PowerShell as it with `runas /user:DOMAIN\user powershell`.
   - **A SQL login, such as `sa`:** add `-SqlUser sa`. `-SqlUser` only takes SQL logins, so `DOMAIN\user` doesn't work there.
 - **For log source health only:** a LogRhythm API token, created in the Client Console by registering a third-party application. Leave it out with `-NoSurface`.
@@ -154,6 +155,9 @@ Each additional rule in the same state adds 5 points within the band. The Covera
 | `-StaleDays` | 60 | Days within which an alarm makes a rule active. An older last alarm makes it gone quiet |
 | `-AlarmDays` | 90 | How far back to read alarms, usually the alarm retention. Shortened automatically if the history is shorter |
 | `-SilentDays` | 7 | Days without a log before a log source counts as stopped |
+| `-SocDays` | 7 | Days of SOC performance to report, ending now, each compared with the same number of days before |
+| `-NoSoc` | | Leave out SOC performance. The Word briefing and email then cover ATT&CK coverage only |
+| `-NoAnalystTable` | | Leave the actions per analyst out of the Word briefing |
 | `-NoWord`, `-NoSurface`, `-NoCompare` | | Skip the Word briefing, log sources, or the comparison with the last run |
 | `-SaveRaw` | | Also save the collected data in the run's `data` folder |
 | `-FromRaw <folder>` | | Rebuild the reports from a run saved with `-SaveRaw` (the run folder or its `data` folder) |
@@ -203,6 +207,11 @@ Then add `-SmtpCredentialFile C:\LogRhythm\Scripts\smtp.cred -SmtpPort 587 -Smtp
 | `%%RULES_ENABLED%%`, `%%RULES_ACTIVE%%`, `%%RULES_QUIET%%`, `%%RULES_NO_ALARM%%`, `%%RULES_ALARMING_OFF%%` | Rule health |
 | `%%CHANGES%%` | What changed since the last run, as HTML |
 | `%%DATA_NOTES%%` | Warnings about the data, as HTML |
+| `%%REPORT_TITLE%%`, `%%SOC_SECTION%%` | Heading for the email, and the built-in SOC performance block as HTML (empty with `-NoSoc`) |
+| `%%SOC_DAYS%%` | Days covered by the SOC figures |
+| `%%MTTD%%`, `%%MTTD_DELTA%%`, `%%MTTR%%`, `%%MTTR_DELTA%%` | Mean times as HH:MM:SS, and the change on the previous period |
+| `%%ALARMS%%`, `%%ALARMS_DELTA%%`, `%%ALARMS_PER_DAY%%`, `%%ALARMS_OPEN%%`, `%%ALARMS_NOT_OPENED%%` | Alarm counts |
+| `%%CASES%%`, `%%CASES_DELTA%%`, `%%LOGS%%` | Cases created and logs processed |
 
 ### Run it as a scheduled task
 
@@ -230,6 +239,26 @@ Register-ScheduledTask -TaskName 'LogRhythm Outcomes Navigator' -Action $action 
 ```
 
 If the email can't be sent, the reports are still written, and the script exits with code 1 so the task shows as failed.
+
+---
+
+## SOC performance
+
+The Word briefing opens with SOC performance, and the email shows the headline figures above the coverage scores. The figures use the same definitions as the LogRhythm Grafana alarming dashboard, so they match what the SOC already sees there for the same period. With the default `-SocDays 7`, that's the dashboard set to **Last 7 days**.
+
+| Figure | How it's counted | Source |
+|---|---|---|
+| MTTD | Average time from an AI Engine alarm being raised to an analyst first opening it | `LogRhythm_Alarms.dbo.AlarmMetrics` |
+| MTTR | Average time from an AI Engine alarm being raised to it being closed, leaving out auto-closed alarms | `LogRhythm_Alarms.dbo.AlarmMetrics` |
+| Alarms, per day, still open | All alarms raised in the period. Still open means New, Opened, Working or Escalated | `LogRhythm_Alarms.dbo.Alarm` |
+| Not yet opened | AI Engine alarms in the period that no analyst has opened | `LogRhythm_Alarms.dbo.AlarmMetrics` |
+| Cases | Cases created in the period | `LogRhythm_CMDB.dbo.Case` |
+| Logs processed | Logs processed in the period | `LogRhythm_LogMart.dbo.StatsDeploymentCountsHour` |
+| Alarms by priority | Priority of the AI Engine event behind each alarm: Critical 90+, Very High 75+, High 65+, Medium 50+, Low | `LogRhythm_Events.dbo.Msg` |
+| Analyst actions | Alarm history entries per analyst, sorted by the wording of the comment (closed, escalated, working, open) | `LogRhythm_Alarms.dbo.AlarmHistory` |
+| Slowest first responses | The 10 AI Engine alarms that waited longest to be opened | `LogRhythm_Alarms.dbo.AlarmMetrics` |
+
+Each figure is compared with the same number of days before the period. If a database can't be read, only its figures are left out, and a data note says why. The Word briefing lists analysts by name, so add `-NoAnalystTable` if it goes to people outside the SOC.
 
 ---
 

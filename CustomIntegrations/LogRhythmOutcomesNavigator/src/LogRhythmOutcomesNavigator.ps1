@@ -69,6 +69,17 @@
 .PARAMETER SilentDays
     A log source counts as stopped if its last log is older than this. Default: 7.
 
+.PARAMETER SocDays
+    Period for the SOC performance metrics (MTTD, MTTR, alarms, cases, logs processed, analyst actions), ending now.
+    Each figure is compared with the period of the same length before it. Default: 7, the same as a Grafana dashboard
+    set to "Last 7 days".
+
+.PARAMETER NoSoc
+    Skip the SOC performance metrics. The Word briefing and the email then cover MITRE ATT&CK coverage only.
+
+.PARAMETER NoAnalystTable
+    Leave the actions per analyst out of the Word briefing, for example when it goes to people outside the SOC.
+
 .PARAMETER NoWord
     Skip the Word briefing.
 
@@ -161,6 +172,9 @@ param(
     [ValidateRange(1, 3650)][int]$StaleDays = 60,
     [ValidateRange(1, 3650)][int]$AlarmDays = 90,
     [ValidateRange(1, 3650)][int]$SilentDays = 7,
+    [ValidateRange(1, 90)][int]$SocDays = 7,
+    [switch]$NoSoc,
+    [switch]$NoAnalystTable,
     [switch]$NoWord,
     [switch]$NoSurface,
     [switch]$NoCompare,
@@ -188,7 +202,7 @@ trap {
     Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
     exit 1
 }
-$script:Version = '1.0.5'
+$script:Version = '1.1.0'
 . (Join-Path $PSScriptRoot 'LrCommon.ps1')
 . (Join-Path $PSScriptRoot 'LrWordReport.ps1')
 
@@ -240,10 +254,12 @@ function Get-DefaultMailTemplate {
 <table role="presentation" width="640" cellpadding="0" cellspacing="0" style="max-width:640px;background:#ffffff;border:1px solid #e5e7eb">
   <tr><td style="background:#0b1220;padding:20px 24px;border-bottom:4px solid #22c55e">
     <div style="font-size:11px;letter-spacing:1px;color:#22c55e;font-weight:bold">LOGRHYTHM OUTCOMES NAVIGATOR</div>
-    <div style="font-size:20px;color:#ffffff;font-weight:bold;margin-top:4px">MITRE ATT&amp;CK coverage: %%DEPLOYMENT%%</div>
+    <div style="font-size:20px;color:#ffffff;font-weight:bold;margin-top:4px">%%REPORT_TITLE%%: %%DEPLOYMENT%%</div>
     <div style="font-size:12px;color:#9ca3af;margin-top:4px">Generated %%GENERATED%% &bull; Sector: %%SECTOR%%</div>
   </td></tr>
+%%SOC_SECTION%%
   <tr><td style="padding:20px 24px 4px 24px">
+    <div style="font-size:11px;color:#6b7280;font-weight:bold;letter-spacing:1px;margin-bottom:8px">MITRE ATT&amp;CK DETECTION COVERAGE</div>
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
       <td width="50%" style="padding:0 6px 0 0" valign="top">
         <div style="border:1px solid #e5e7eb;border-left:4px solid #22c55e;padding:12px 14px">
@@ -583,6 +599,127 @@ function Get-SqlAlarmSummary {
     return @{ source = 'SQL'; stopped = ''; ok = $true; error = ''; total = $total; capped = $false; days = $AlarmDays; historyDays = $historyDays; rows = @($out | Where-Object { $_ }); samples = @() }
 }
 
+# SOC performance metrics for the last -SocDays days and the period before it, using the same definitions as the
+# LogRhythm Grafana "Alarming and KPI" dashboard. Each query is tagged /* soc:name */ and runs on its own, so a database
+# that is missing or can't be read leaves out only its figures.
+$script:SocStatusNames = @{ 0 = 'New'; 1 = 'Opened'; 2 = 'Working'; 3 = 'Escalated'; 4 = 'Auto-closed'; 5 = 'False positive'; 6 = 'Resolved'; 7 = 'Unresolved'; 8 = 'Reported'; 9 = 'Monitor' }
+function Get-SqlSocMetrics {
+    $fmt = 'yyyy-MM-ddTHH:mm:ss'
+    $to = $now
+    $from = $now.AddDays(-$SocDays)
+    $prevFrom = $from.AddDays(-$SocDays)
+    $t = $to.ToString($fmt); $f = $from.ToString($fmt); $pf = $prevFrom.ToString($fmt)
+    $q = { param($name) '[' + $name.Replace(']', ']]') + ']' }
+    $alarmDb = & $q $SqlAlarmDatabase
+    $emdb = & $q $SqlDatabase
+    $missing = New-Object System.Collections.Generic.List[string]
+    $connection = New-LrSqlConnection
+    $run = {
+        param($name, $label, $sql)
+        try { return , (Invoke-SqlRows $connection "/* soc:$name */ $sql") }
+        catch {
+            $missing.Add($label)
+            Add-DataNote "SOC metrics: $label could not be read, so it is left out. $($_.Exception.Message)"
+            return $null
+        }
+    }
+    $num = { param($v) if ($null -eq $v) { $null } else { [double]$v } }
+    $cur = "A.AlarmDate >= '$f'"
+    $prv = "A.AlarmDate < '$f'"
+    $both = "A.AlarmDate >= '$pf' AND A.AlarmDate < '$t'"
+    $opened = 'AM.OpenedOn IS NOT NULL AND AM.OpenedOn >= AM.GeneratedOn'
+    $closed = 'AM.ClosedOn IS NOT NULL AND AM.ClosedOn >= AM.GeneratedOn AND A.AlarmStatus <> 4'
+    $k = [ordered]@{}
+    try {
+        $rows = & $run 'totals' 'alarm totals' "SELECT SUM(CASE WHEN $cur THEN 1 ELSE 0 END) AS Cur, SUM(CASE WHEN $prv THEN 1 ELSE 0 END) AS Prev, SUM(CASE WHEN $cur AND A.AlarmStatus IN (0, 1, 2, 3) THEN 1 ELSE 0 END) AS OpenNow FROM $alarmDb.[dbo].[Alarm] A WITH (NOLOCK) WHERE $both"
+        if ($rows) {
+            $k.alarms = [long](& $num $rows[0]['Cur']); $k.alarmsPrev = [long](& $num $rows[0]['Prev']); $k.openNow = [long](& $num $rows[0]['OpenNow'])
+            $k.perDay = [math]::Round($k.alarms / $SocDays, 1); $k.perDayPrev = [math]::Round($k.alarmsPrev / $SocDays, 1)
+        }
+        # MTTD: alarm generated to first opened by an analyst. MTTR: generated to closed, leaving out auto-closed alarms. AI Engine alarms only.
+        $rows = & $run 'mtt' 'MTTD and MTTR' ("SELECT AVG(CASE WHEN $cur AND $opened THEN CAST(DATEDIFF(SECOND, AM.GeneratedOn, AM.OpenedOn) AS float) END) AS MttdCur, " +
+            "AVG(CASE WHEN $prv AND $opened THEN CAST(DATEDIFF(SECOND, AM.GeneratedOn, AM.OpenedOn) AS float) END) AS MttdPrev, " +
+            "SUM(CASE WHEN $cur AND $opened THEN 1 ELSE 0 END) AS MttdN, SUM(CASE WHEN $cur AND AM.OpenedOn IS NULL THEN 1 ELSE 0 END) AS NotOpened, " +
+            "AVG(CASE WHEN $cur AND $closed THEN CAST(DATEDIFF(SECOND, AM.GeneratedOn, AM.ClosedOn) AS float) END) AS MttrCur, " +
+            "AVG(CASE WHEN $prv AND $closed THEN CAST(DATEDIFF(SECOND, AM.GeneratedOn, AM.ClosedOn) AS float) END) AS MttrPrev, " +
+            "SUM(CASE WHEN $cur AND $closed THEN 1 ELSE 0 END) AS MttrN " +
+            "FROM $alarmDb.[dbo].[AlarmMetrics] AM WITH (NOLOCK) JOIN $alarmDb.[dbo].[Alarm] A WITH (NOLOCK) ON A.AlarmID = AM.AlarmID " +
+            "JOIN $emdb.[dbo].[AlarmRule] AR WITH (NOLOCK) ON AR.AlarmRuleID = A.AlarmRuleID WHERE $both AND AR.Name LIKE 'AIE%'")
+        if ($rows) {
+            $r = $rows[0]
+            $k.mttd = & $num $r['MttdCur']; $k.mttdPrev = & $num $r['MttdPrev']; $k.mttdN = [long](& $num $r['MttdN']); $k.notOpened = [long](& $num $r['NotOpened'])
+            $k.mttr = & $num $r['MttrCur']; $k.mttrPrev = & $num $r['MttrPrev']; $k.mttrN = [long](& $num $r['MttrN'])
+        }
+        $rows = & $run 'cases' 'cases' "SELECT SUM(CASE WHEN C.DateCreated >= '$f' THEN 1 ELSE 0 END) AS Cur, SUM(CASE WHEN C.DateCreated < '$f' THEN 1 ELSE 0 END) AS Prev FROM [LogRhythm_CMDB].[dbo].[Case] C WITH (NOLOCK) WHERE C.DateCreated >= '$pf' AND C.DateCreated < '$t'"
+        if ($rows) { $k.cases = [long](& $num $rows[0]['Cur']); $k.casesPrev = [long](& $num $rows[0]['Prev']) }
+        $rows = & $run 'logs' 'logs processed' "SELECT SUM(CASE WHEN S.StatDate >= '$f' THEN CAST(S.CountProcessedLogs AS bigint) ELSE 0 END) AS Cur, SUM(CASE WHEN S.StatDate < '$f' THEN CAST(S.CountProcessedLogs AS bigint) ELSE 0 END) AS Prev FROM [LogRhythm_LogMart].[dbo].[StatsDeploymentCountsHour] S WITH (NOLOCK) WHERE S.StatDate >= '$pf' AND S.StatDate < '$t'"
+        if ($rows) { $k.logs = & $num $rows[0]['Cur']; $k.logsPrev = & $num $rows[0]['Prev'] }
+
+        # One row per calendar day (UTC) in the period, like the dashboard's daily bars
+        $daily = [ordered]@{}
+        for ($d = $from.Date; $d -le $to.Date; $d = $d.AddDays(1)) { $daily[$d.ToString('yyyy-MM-dd')] = [ordered]@{ day = $d.ToString('yyyy-MM-dd'); alarms = 0; cases = $null; logs = $null } }
+        $fill = {
+            param($rows, $field)
+            foreach ($r in @($rows)) { $key = ([datetime]$r['Day']).ToString('yyyy-MM-dd'); if ($daily.Contains($key)) { $daily[$key][$field] = [double]$r['N'] } }
+        }
+        $rows = & $run 'dailyAlarms' 'alarms per day' "SELECT CAST(A.AlarmDate AS date) AS Day, COUNT_BIG(*) AS N FROM $alarmDb.[dbo].[Alarm] A WITH (NOLOCK) WHERE $cur AND A.AlarmDate < '$t' GROUP BY CAST(A.AlarmDate AS date)"
+        if ($null -ne $rows) { & $fill $rows 'alarms' }
+        if ($null -ne $k.cases) {
+            foreach ($v in $daily.Values) { $v.cases = 0 }
+            $rows = & $run 'dailyCases' 'cases per day' "SELECT CAST(C.DateCreated AS date) AS Day, COUNT_BIG(*) AS N FROM [LogRhythm_CMDB].[dbo].[Case] C WITH (NOLOCK) WHERE C.DateCreated >= '$f' AND C.DateCreated < '$t' GROUP BY CAST(C.DateCreated AS date)"
+            if ($null -ne $rows) { & $fill $rows 'cases' }
+        }
+        if ($null -ne $k.logs) {
+            foreach ($v in $daily.Values) { $v.logs = 0 }
+            $rows = & $run 'dailyLogs' 'logs processed per day' "SELECT CAST(S.StatDate AS date) AS Day, SUM(CAST(S.CountProcessedLogs AS bigint)) AS N FROM [LogRhythm_LogMart].[dbo].[StatsDeploymentCountsHour] S WITH (NOLOCK) WHERE S.StatDate >= '$f' AND S.StatDate < '$t' GROUP BY CAST(S.StatDate AS date)"
+            if ($null -ne $rows) { & $fill $rows 'logs' }
+        }
+
+        # Priority of the AI Engine event behind each alarm, in the dashboard's bands
+        $priority = @()
+        $rows = & $run 'priority' 'alarms by priority' ("SELECT P.Band, COUNT_BIG(DISTINCT A.AlarmID) AS N FROM $alarmDb.[dbo].[Alarm] A WITH (NOLOCK) " +
+            "JOIN $alarmDb.[dbo].[AlarmToMARCMsg] ATM WITH (NOLOCK) ON ATM.AlarmID = A.AlarmID " +
+            "JOIN (SELECT MsgID, CASE WHEN Priority >= 90 THEN 'Critical' WHEN Priority >= 75 THEN 'Very High' WHEN Priority >= 65 THEN 'High' WHEN Priority >= 50 THEN 'Medium' ELSE 'Low' END AS Band FROM [LogRhythm_Events].[dbo].[Msg] WITH (NOLOCK)) P ON P.MsgID = ATM.MARCMsgID " +
+            "WHERE $cur AND A.AlarmDate < '$t' GROUP BY P.Band")
+        if ($null -ne $rows) {
+            $byBand = @{}
+            foreach ($r in $rows) { $byBand[[string]$r['Band']] = [long]$r['N'] }
+            $priority = @(foreach ($band in 'Critical', 'Very High', 'High', 'Medium', 'Low') { [ordered]@{ name = $band; count = $(if ($byBand.ContainsKey($band)) { $byBand[$band] } else { 0 }) } })
+        }
+
+        # Analyst actions, read from the wording of alarm history comments as the dashboard does
+        $analysts = @()
+        $rows = & $run 'analysts' 'analyst actions' ("SELECT P.[FullName] AS Analyst, SUM(CASE WHEN X.Action = 'Closed' THEN 1 ELSE 0 END) AS Closed, SUM(CASE WHEN X.Action = 'Opened' THEN 1 ELSE 0 END) AS Opened, " +
+            "SUM(CASE WHEN X.Action = 'Working' THEN 1 ELSE 0 END) AS Working, SUM(CASE WHEN X.Action = 'Escalated' THEN 1 ELSE 0 END) AS Escalated " +
+            "FROM $alarmDb.[dbo].[AlarmHistory] AH WITH (NOLOCK) JOIN $emdb.[dbo].[Person] P WITH (NOLOCK) ON AH.[PersonID] = P.[PersonID] " +
+            "CROSS APPLY (SELECT CASE WHEN AH.[Comments] LIKE '%closed%' THEN 'Closed' WHEN AH.[Comments] LIKE '%escalat%' THEN 'Escalated' WHEN AH.[Comments] LIKE '%working%' THEN 'Working' WHEN AH.[Comments] LIKE '%open%' THEN 'Opened' ELSE 'Other' END AS Action) X " +
+            "WHERE AH.[DateInserted] >= '$f' AND AH.[DateInserted] < '$t' GROUP BY P.[FullName] ORDER BY Closed DESC, P.[FullName]")
+        if ($null -ne $rows) {
+            $analysts = @(foreach ($r in $rows) { [ordered]@{ name = [string]$r['Analyst']; closed = [long]$r['Closed']; opened = [long]$r['Opened']; working = [long]$r['Working']; escalated = [long]$r['Escalated'] } })
+        }
+
+        # Slowest first responses (the dashboard's Alarm SLA list, sorted by response time)
+        $slowest = @()
+        $rows = & $run 'slowest' 'slowest responses' ("SELECT TOP 10 AR.Name, AM.GeneratedOn, DATEDIFF(SECOND, AM.GeneratedOn, AM.OpenedOn) AS Response, " +
+            "CASE WHEN AM.ClosedOn >= AM.GeneratedOn THEN DATEDIFF(SECOND, AM.GeneratedOn, AM.ClosedOn) END AS Resolution, A.AlarmStatus " +
+            "FROM $alarmDb.[dbo].[AlarmMetrics] AM WITH (NOLOCK) JOIN $alarmDb.[dbo].[Alarm] A WITH (NOLOCK) ON A.AlarmID = AM.AlarmID " +
+            "JOIN $emdb.[dbo].[AlarmRule] AR WITH (NOLOCK) ON AR.AlarmRuleID = A.AlarmRuleID " +
+            "WHERE $cur AND A.AlarmDate < '$t' AND AR.Name LIKE 'AIE%' AND $opened ORDER BY DATEDIFF(SECOND, AM.GeneratedOn, AM.OpenedOn) DESC")
+        if ($null -ne $rows) {
+            $slowest = @(foreach ($r in $rows) {
+                $st = if ($null -ne $r['AlarmStatus']) { $script:SocStatusNames[[int]$r['AlarmStatus']] } else { '' }
+                [ordered]@{ name = (Get-AlarmDisplayName ([string]$r['Name'])); generated = (Format-UtcDate (ConvertTo-UtcDate $r['GeneratedOn'])); response = (& $num $r['Response']); resolution = (& $num $r['Resolution']); status = [string]$st }
+            })
+        }
+    }
+    finally { $connection.Dispose() }
+    return [ordered]@{
+        ok = [bool]($k.Count); days = $SocDays; from = (Format-UtcDate $from); to = (Format-UtcDate $to); kpis = $k
+        daily = @($daily.Values); priority = $priority; analysts = $analysts; slowest = $slowest; missing = $missing.ToArray()
+    }
+}
+function Get-AlarmDisplayName([string]$Name) { return ([regex]::Replace($Name, '^\s*AIE\s*:\s*', '', 'IgnoreCase')).Trim() }
+
 function ConvertTo-LrRuleRows($Rows, [hashtable]$Map) {
     $out = foreach ($row in $Rows) {
         $alarm = $null
@@ -701,6 +838,8 @@ if ($FromRaw) {
     $alarmData = ConvertFrom-JsonText (Read-TextFile (& $rawFile 'alarms'))
     $logSources = $null
     if (Test-Path (& $rawFile 'logsources')) { $logSources = ConvertFrom-JsonText (Read-TextFile (& $rawFile 'logsources')) }
+    $soc = $null
+    if (-not $NoSoc -and (Test-Path (& $rawFile 'soc'))) { $soc = ConvertFrom-JsonText (Read-TextFile (& $rawFile 'soc')) }
 }
 else {
     Write-Info "Reading AI Engine rules from SQL ($SqlServer, $SqlDatabase)"
@@ -716,7 +855,17 @@ else {
         $logSources = Get-LogSources
         Write-Info "$($logSources.rows.Count) log sources"
     }
+    $soc = $null
+    if (-not $NoSoc) {
+        Write-Info "Reading SOC performance metrics for the last $SocDays days from SQL ..."
+        try {
+            $soc = Get-SqlSocMetrics
+            if ($soc.ok) { Write-Info ("SOC: {0} alarms, MTTD {1}, MTTR {2}, {3} cases" -f $soc.kpis['alarms'], (Format-SocDuration $soc.kpis['mttd']), (Format-SocDuration $soc.kpis['mttr']), $(if ($null -ne $soc.kpis['cases']) { $soc.kpis['cases'] } else { '-' })) }
+        }
+        catch { Add-DataNote "SOC performance metrics could not be read: $($_.Exception.Message)"; $soc = $null }
+    }
     if ($SaveRaw) {
+        if ($soc) { Write-TextFile (& $rawFile 'soc') (ConvertTo-JsonText $soc) }
         Write-TextFile (& $rawFile 'rules') (ConvertTo-JsonText $collected)
         Write-TextFile (& $rawFile 'alarms') (ConvertTo-JsonText $alarmData)
         if ($logSources) { Write-TextFile (& $rawFile 'logsources') (ConvertTo-JsonText $logSources) }
@@ -1013,6 +1162,7 @@ if ($surface) {
 $snapshot = [ordered]@{
     version = 1; deployment = $Deployment; generatedAt = $generated; staleDays = $StaleDays; kpis = $kpis
     techniques = $techSnapshot; rules = $snapshotRules; surface = $snapshotSurface
+    soc = $(if ($soc -and (Get-Field $soc 'ok')) { [ordered]@{ days = (Get-Field $soc 'days'); kpis = (Get-Field $soc 'kpis') } } else { $null })
 }
 
 function Compare-Snapshots($Prev, $Cur) {
@@ -1225,6 +1375,7 @@ if (-not $NoWord) {
             deployment = $Deployment; generated = $generated; staleDays = $StaleDays; alarmDays = $AlarmDays; silentDays = $SilentDays; version = $script:Version
             kpis = $kpis; matrix = $matrix.ToArray(); attack = $attack; sector = [string]$sectorName; rules = $rules.ToArray(); parents = $parents
             surface = $surface; prev = $prev; changes = $changes; logoBytes = $logoBytes; dataNotes = $script:DataNotes.ToArray()
+            soc = $(if ($soc -and (Get-Field $soc 'ok')) { $soc } else { $null }); noAnalystTable = [bool]$NoAnalystTable
         }
     }
     catch {
@@ -1271,7 +1422,43 @@ if ($sendMail) {
             "$(@($changes).Count) changes since the last run on $(& $enc (Get-Field $prev 'generatedAt')):<ul style=`"margin:6px 0 0 0;padding-left:18px`">$($items -join '')$more</ul>"
         }
     $notesHtml = if ($script:DataNotes.Count) { '<p style="margin:16px 0 0 0;font-size:12px;color:#8a6d1a">' + ((@($script:DataNotes) | ForEach-Object { & $enc $_ }) -join '<br>') + '</p>' } else { '' }
+    # SOC performance block and tokens. Colours: green better, red worse, grey no change or no comparison
+    $socOk = [bool]($soc -and (Get-Field $soc 'ok'))
+    $sk = if ($socOk) { Get-Field $soc 'kpis' } else { @{} }
+    $period = "$SocDays days"
+    $deltaColour = { param($d) if ($d.good -eq $true) { '#15803d' } elseif ($d.good -eq $false) { '#b91c1c' } else { '#6b7280' } }
+    $dMttd = Get-SocDelta $sk['mttd'] $sk['mttdPrev'] $period -Duration -LowerIsBetter
+    $dMttr = Get-SocDelta $sk['mttr'] $sk['mttrPrev'] $period -Duration -LowerIsBetter
+    $dAlarms = Get-SocDelta $sk['alarms'] $sk['alarmsPrev'] $period
+    $dCases = Get-SocDelta $sk['cases'] $sk['casesPrev'] $period
+    $socHtml = ''
+    if ($socOk) {
+        $tile = {
+            param($label, $value, $delta, $accent)
+            "<td width=`"25%`" valign=`"top`" style=`"padding:0 4px`"><div style=`"border:1px solid #e5e7eb;border-top:3px solid $accent;padding:10px 10px 9px 10px`">" +
+            "<div style=`"font-size:10px;color:#6b7280;font-weight:bold;letter-spacing:.5px`">$label</div>" +
+            "<div style=`"font-size:20px;font-weight:bold;color:#111827;margin-top:2px;white-space:nowrap`">$(& $enc $value)</div>" +
+            "<div style=`"font-size:11px;color:$(& $deltaColour $delta);margin-top:2px`">$(& $enc $delta.text)</div></div></td>"
+        }
+        $tiles = (& $tile 'MTTD' (Format-SocDuration $sk['mttd']) $dMttd '#f59e0b') + (& $tile 'MTTR' (Format-SocDuration $sk['mttr']) $dMttr '#ef4444') +
+                 (& $tile 'ALARMS' (Format-SocCount $sk['alarms']) $dAlarms '#3b82f6') + (& $tile 'CASES' (Format-SocCount $sk['cases']) $dCases '#8b5cf6')
+        $facts = @("<b>$($sk['perDay'])</b> alarms a day")
+        if ($null -ne $sk['openNow']) { $facts += "<b>$($sk['openNow'])</b> still open" }
+        if ($null -ne $sk['notOpened']) { $facts += "<b>$($sk['notOpened'])</b> AI Engine alarms not yet opened" }
+        if ($null -ne $sk['logs']) { $facts += "<b>$(& $enc (Format-SocCount $sk['logs']))</b> logs processed" }
+        $socHtml = "  <tr><td style=`"padding:20px 20px 4px 20px`">`n" +
+            "    <div style=`"font-size:11px;color:#6b7280;font-weight:bold;letter-spacing:1px;margin:0 4px 8px 4px`">SOC PERFORMANCE &bull; LAST $SocDays DAYS</div>`n" +
+            "    <table role=`"presentation`" width=`"100%`" cellpadding=`"0`" cellspacing=`"0`"><tr>$tiles</tr></table>`n" +
+            "    <div style=`"font-size:12px;color:#374151;margin:10px 4px 0 4px`">$($facts -join ' &bull; ')</div>`n" +
+            "    <div style=`"font-size:11px;color:#9ca3af;margin:4px 4px 0 4px`">MTTD: AI Engine alarm generated to first opened by an analyst. MTTR: generated to closed, not counting auto-closed alarms.</div>`n" +
+            "  </td></tr>"
+    }
     $mailTokens = [ordered]@{
+        '%%REPORT_TITLE%%' = $(if ($socOk) { 'SOC performance and detection coverage' } else { 'MITRE ATT&amp;CK coverage' }); '%%SOC_SECTION%%' = $socHtml; '%%SOC_DAYS%%' = $SocDays
+        '%%MTTD%%' = (Format-SocDuration $sk['mttd']); '%%MTTD_DELTA%%' = (& $enc $dMttd.text); '%%MTTR%%' = (Format-SocDuration $sk['mttr']); '%%MTTR_DELTA%%' = (& $enc $dMttr.text)
+        '%%ALARMS%%' = (Format-SocCount $sk['alarms']); '%%ALARMS_DELTA%%' = (& $enc $dAlarms.text); '%%ALARMS_PER_DAY%%' = $(if ($null -ne $sk['perDay']) { $sk['perDay'] } else { '-' })
+        '%%ALARMS_OPEN%%' = $(if ($null -ne $sk['openNow']) { $sk['openNow'] } else { '-' }); '%%ALARMS_NOT_OPENED%%' = $(if ($null -ne $sk['notOpened']) { $sk['notOpened'] } else { '-' })
+        '%%CASES%%' = (Format-SocCount $sk['cases']); '%%CASES_DELTA%%' = (& $enc $dCases.text); '%%LOGS%%' = (& $enc (Format-SocCount $sk['logs']))
         '%%DEPLOYMENT%%' = (& $enc $Deployment); '%%GENERATED%%' = (& $enc $generated); '%%VERSION%%' = $script:Version
         '%%SECTOR%%' = (& $enc $(if ($sectorName) { $sectorName } else { 'All sectors' }))
         '%%VALIDATED_SCORE%%' = $kpis.validatedScore; '%%VALIDATED_SCORE_DELTA%%' = (& $deltaOf 'validatedScore')
@@ -1284,7 +1471,9 @@ if ($sendMail) {
         '%%CHANGES%%' = $changeHtml; '%%DATA_NOTES%%' = $notesHtml
     }
     $template = if ($MailTemplateFile) { [IO.File]::ReadAllText((Resolve-Path $MailTemplateFile)) } else { Get-DefaultMailTemplate }
-    $subjectText = if ($MailSubject) { $MailSubject } else { 'MITRE ATT&CK coverage: %%DEPLOYMENT%% - validated score %%VALIDATED_SCORE%%/100 - ' + $now.ToString('yyyy-MM-dd') }
+    $subjectText = if ($MailSubject) { $MailSubject }
+        elseif ($socOk) { 'SOC report: %%DEPLOYMENT%% - MTTD %%MTTD%%, MTTR %%MTTR%%, ATT&CK validated score %%VALIDATED_SCORE%%/100 - ' + $now.ToString('yyyy-MM-dd') }
+        else { 'MITRE ATT&CK coverage: %%DEPLOYMENT%% - validated score %%VALIDATED_SCORE%%/100 - ' + $now.ToString('yyyy-MM-dd') }
     foreach ($k in $mailTokens.Keys) { $template = $template.Replace($k, [string]$mailTokens[$k]); $subjectText = $subjectText.Replace($k, [Net.WebUtility]::HtmlDecode([string]$mailTokens[$k])) }
     $attachments = @($htmlPath, $wordPath | Where-Object { $_ -and (Test-Path $_) })
     $sizeMb = [math]::Round((($attachments | ForEach-Object { (Get-Item $_).Length } | Measure-Object -Sum).Sum) / 1MB, 1)

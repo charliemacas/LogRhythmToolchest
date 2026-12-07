@@ -182,6 +182,130 @@ function Get-Plural([int]$N, [string]$Word, [string]$PluralWord = '') {
     return "$N $(if ($PluralWord) { $PluralWord } else { $Word + 's' })"
 }
 
+
+# ---------------- SOC performance (the first section when SOC metrics were read)
+function New-SmallLabel([string]$Text) {
+    return New-TextPara $Text.ToUpperInvariant() @{ size = 7.5; colour = $script:W.Muted; bold = $true; font = $script:W.SansBold; spacing = 0.8 } @{ before = 8; after = 4; keep = $true }
+}
+function New-HeadCell([double]$Width, [string]$Text, [string]$Align = '') {
+    $o = @{ after = 0; keep = $true }
+    if ($Align) { $o.align = $Align }
+    return New-Cell $Width (New-TextPara $Text.ToUpperInvariant() @{ size = 7; colour = $script:W.Muted; bold = $true; font = $script:W.SansBold; spacing = 0.5 } $o) @{
+        fill = $script:W.Panel2; borders = @{ bottom = @($script:W.Line, 8) }; margins = @(70, 70, 100, 100) }
+}
+function New-BodyCell([double]$Width, [string]$Text, [hashtable]$Run = @{}, [string]$Align = '', [string]$Fill = 'FFFFFF') {
+    $o = @{ after = 0; line = 1.15 }
+    if ($Align) { $o.align = $Align }
+    $r = @{ size = 8 }
+    foreach ($key in $Run.Keys) { $r[$key] = $Run[$key] }
+    return New-Cell $Width (New-TextPara $Text $r $o) @{ fill = $Fill; borders = @{ bottom = @($script:W.Line, 4) }; margins = @(60, 60, 100, 100); valign = 'center' }
+}
+function New-BarCell([double]$Width, [double]$Pct, [string]$Colour, [string]$Fill = 'FFFFFF') {
+    return New-Cell $Width (New-Bar @(, @($Pct, $Colour)) ($Width - 0.2) 0.11) @{ fill = $Fill; borders = @{ bottom = @($script:W.Line, 4) }; margins = @(60, 30, 100, 100); valign = 'center' }
+}
+
+function New-LrSocSection([hashtable]$Ctx, [scriptblock]$Add, [scriptblock]$Next) {
+    $soc = $Ctx.soc
+    $k = $soc['kpis']
+    $days = [int]$soc['days']
+    $period = "$days days"
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $toDay = ([string]$soc['to']).Substring(0, 10)
+    $dMttd = Get-SocDelta $k['mttd'] $k['mttdPrev'] $period -Duration -LowerIsBetter
+    $dMttr = Get-SocDelta $k['mttr'] $k['mttrPrev'] $period -Duration -LowerIsBetter
+    $dAlarms = Get-SocDelta $k['alarms'] $k['alarmsPrev'] $period
+    $dCases = Get-SocDelta $k['cases'] $k['casesPrev'] $period
+    $cap = { param($t) if ($t) { $t.Substring(0, 1).ToUpperInvariant() + $t.Substring(1) } else { $t } }
+    $accentOf = { param($d, $neutral) if ($d.good -eq $true) { $script:W.High } elseif ($d.good -eq $false) { $script:W.Red } else { $neutral } }
+
+    & $Add (New-SectionHeading (& $Next) 'SOC performance' "The last $days days at a glance")
+    $text = ''
+    if ($null -ne $k['alarms']) { $text += "In the $days days to $toDay, **$(Format-SocCount $k['alarms']) alarms** were raised, about $($k['perDay']) a day ($($dAlarms.text)). " }
+    if ($null -ne $k['mttd']) { $text += "Analysts opened AI Engine alarms **$(Format-SocDuration $k['mttd'])** after they were raised, on average (MTTD), " }
+    if ($null -ne $k['mttr']) { $text += "and closed them after **$(Format-SocDuration $k['mttr'])** (MTTR, not counting auto-closed alarms). " }
+    elseif ($null -ne $k['mttd']) { $text = $text.TrimEnd(', ') + '. ' }
+    if ($k['openNow']) { $text += "**$(Get-Plural ([int]$k['openNow']) 'alarm' 'alarms')** from this period $(if ([int]$k['openNow'] -eq 1) { 'is' } else { 'are' }) still open" + $(if ($k['notOpened']) { ", and **$(Get-Plural ([int]$k['notOpened']) 'AI Engine alarm has' 'AI Engine alarms have')** not been opened yet. " } else { '. ' }) }
+    if ($null -ne $k['cases']) { $text += "**$(Get-Plural ([int]$k['cases']) 'case was' 'cases were')** created." }
+    if ($text) { & $Add (New-RichPara $text.Trim()) }
+    & $Add (New-KpiTiles @(
+        @('MTTD', (Format-SocDuration $k['mttd']), "Raised to first opened. $(& $cap $dMttd.text).", (& $accentOf $dMttd $script:W.Accent), $null),
+        @('MTTR', (Format-SocDuration $k['mttr']), "Raised to closed. $(& $cap $dMttr.text).", (& $accentOf $dMttr $script:W.Accent), $null),
+        @('Alarms', (Format-SocCount $k['alarms']), "$($k['perDay']) a day. $(& $cap $dAlarms.text).", $script:W.Accent, $null),
+        @('Cases', (Format-SocCount $k['cases']), "Created. $(& $cap $dCases.text).", $script:W.Low, $null)
+    ))
+
+    # Daily activity
+    $daily = @($soc['daily'])
+    if ($daily.Count) {
+        $hasCases = @($daily | Where-Object { $null -ne $_['cases'] }).Count -gt 0
+        $hasLogs = @($daily | Where-Object { $null -ne $_['logs'] }).Count -gt 0
+        $maxAlarms = [math]::Max(1, [double](@($daily | ForEach-Object { [double]$_['alarms'] }) | Measure-Object -Maximum).Maximum)
+        $maxLogs = if ($hasLogs) { [math]::Max(1, [double](@($daily | ForEach-Object { [double]$_['logs'] }) | Measure-Object -Maximum).Maximum) } else { 1 }
+        $wDay = 1.05; $wNum = 0.65; $wCases = $(if ($hasCases) { 0.65 } else { 0 }); $wLogs = $(if ($hasLogs) { 0.85 } else { 0 })
+        $free = $script:W.Width - $wDay - $wNum - $wCases - $wLogs
+        $wABar = if ($hasLogs) { [math]::Round($free * 0.55, 3) } else { $free }
+        $wLBar = if ($hasLogs) { [math]::Round($free - $wABar, 3) } else { 0 }
+        $widths = @($wDay, $wNum, $wABar)
+        $head = @((New-HeadCell $wDay 'Day'), (New-HeadCell $wNum 'Alarms' 'right'), (New-HeadCell $wABar ''))
+        if ($hasCases) { $widths += $wCases; $head += New-HeadCell $wCases 'Cases' 'right' }
+        if ($hasLogs) { $widths += $wLogs, $wLBar; $head += (New-HeadCell $wLogs 'Logs' 'right'), (New-HeadCell $wLBar '') }
+        $rows = New-Object System.Collections.Generic.List[string]
+        $rows.Add((New-Row $head @{ header = $true; noSplit = $true }))
+        $i = 0
+        foreach ($d in $daily) {
+            $i++
+            $fill = if ($i % 2) { $script:W.Bg } else { 'F9FAFB' }
+            $label = [datetime]::ParseExact([string]$d['day'], 'yyyy-MM-dd', $inv).ToString('ddd dd MMM', $inv)
+            $cells = @((New-BodyCell $wDay $label @{} '' $fill), (New-BodyCell $wNum (Format-SocCount $d['alarms']) @{ font = $script:W.Mono } 'right' $fill),
+                       (New-BarCell $wABar ([double]$d['alarms'] / $maxAlarms * 100) $script:W.Accent $fill))
+            if ($hasCases) { $cells += New-BodyCell $wCases (Format-SocCount $d['cases']) @{ font = $script:W.Mono } 'right' $fill }
+            if ($hasLogs) { $cells += (New-BodyCell $wLogs (Format-SocCount $d['logs']) @{ font = $script:W.Mono } 'right' $fill), (New-BarCell $wLBar ([double]$d['logs'] / $maxLogs * 100) $script:W.Amber $fill) }
+            $rows.Add((New-Row $cells @{ noSplit = $true }))
+        }
+        & $Add (New-SmallLabel 'Daily activity')
+        & $Add ((New-Table $widths $rows.ToArray()) + (New-Para '' @{ after = 2 }))
+        $logsText = if ($null -ne $k['logs']) { " $(Format-SocCount $k['logs']) logs were processed in the period ($((Get-SocDelta $k['logs'] $k['logsPrev'] $period).text))." } else { '' }
+        & $Add (New-TextPara "Days are UTC. The first and last days are part days, because the period is the last $days x 24 hours.$logsText" @{ size = 7.5; colour = $script:W.Muted } @{ after = 6 })
+    }
+
+    # Priority
+    $priority = @($soc['priority'])
+    $pTotal = 0.0
+    foreach ($p in $priority) { $pTotal += [double]$p['count'] }
+    if ($pTotal -gt 0) {
+        $colours = @{ 'Critical' = $script:W.Red; 'Very High' = $script:W.Amber; 'High' = 'D97706'; 'Medium' = $script:W.Accent; 'Low' = $script:W.Muted }
+        $widths = @(1.25, 0.8, 4.22, 0.8)
+        $rows = New-Object System.Collections.Generic.List[string]
+        $rows.Add((New-Row @((New-HeadCell 1.25 'Priority'), (New-HeadCell 0.8 'Alarms' 'right'), (New-HeadCell 4.22 ''), (New-HeadCell 0.8 'Share' 'right')) @{ header = $true; noSplit = $true }))
+        foreach ($p in $priority) {
+            $pct = [double]$p['count'] / $pTotal * 100
+            $rows.Add((New-Row @((New-BodyCell 1.25 ([string]$p['name']) @{ bold = $true; colour = $colours[[string]$p['name']] }), (New-BodyCell 0.8 (Format-SocCount $p['count']) @{ font = $script:W.Mono } 'right'),
+                (New-BarCell 4.22 $pct $colours[[string]$p['name']]), (New-BodyCell 0.8 ('{0:0}%' -f $pct) @{ font = $script:W.Mono } 'right')) @{ noSplit = $true }))
+        }
+        & $Add (New-SmallLabel 'Alarms by priority')
+        & $Add ((New-Table $widths $rows.ToArray()) + (New-Para '' @{ after = 6 }))
+    }
+
+    # Analysts
+    $analysts = @($soc['analysts'])
+    if ($analysts.Count -and -not $Ctx.noAnalystTable) {
+        & $Add (New-SmallLabel 'Analyst actions')
+        $rows = @($analysts | ForEach-Object { , @([string]$_['name'], $_['closed'], $_['opened'], $_['working'], $_['escalated']) })
+        & $Add (New-DataTable @('Analyst', 'Closed', 'Opened', 'Working', 'Escalated') $rows @(3.07, 1.0, 1.0, 1.0, 1.0) @(1, 2, 3, 4))
+    }
+
+    # Slowest responses
+    $slowest = @($soc['slowest'])
+    if ($slowest.Count) {
+        & $Add (New-SmallLabel 'Slowest first responses')
+        $rows = @($slowest | ForEach-Object { , @([string]$_['name'], ([string]$_['generated']).Substring(0, 16).Replace('T', ' '), (Format-SocDuration $_['response']), (Format-SocDuration $_['resolution']), [string]$_['status']) })
+        & $Add (New-DataTable @('AI Engine alarm', 'Raised (UTC)', 'Response', 'Resolution', 'Status') $rows @(3.07, 1.15, 0.85, 0.85, 1.15) @(1, 2, 3))
+    }
+    if (@($soc['missing']).Count) {
+        & $Add (New-TextPara "Not available for this deployment: $(Join-Names @($soc['missing'])). See the data notes in the methodology." @{ size = 7.5; colour = $script:W.Amber } @{ after = 6 })
+    }
+}
+
 function Build-LrWordReport([string]$Path, [hashtable]$Ctx) {
     $k = $Ctx.kpis
     $stale = $Ctx.staleDays
@@ -239,12 +363,18 @@ function Build-LrWordReport([string]$Path, [hashtable]$Ctx) {
 
     # ---------------- Cover block
     & $add (New-TextPara 'EXECUTIVE BRIEFING' @{ size = 8; colour = $script:W.Green; bold = $true; font = $script:W.SansBold; spacing = 1.2 } @{ before = 6; after = 0 })
-    & $add (New-TextPara 'MITRE ATT&CK Detection Coverage' @{ size = 24; colour = $strong; font = $script:W.SansBold } @{ after = 2; line = 1.05 })
+    $title = if ($Ctx.soc) { 'SOC Performance and Detection Coverage' } else { 'MITRE ATT&CK Detection Coverage' }
+    & $add (New-TextPara $title @{ size = 24; colour = $strong; font = $script:W.SansBold } @{ after = 2; line = 1.05 })
     $meta = ''
     foreach ($pair in @(@('Deployment ', $Ctx.deployment), @('     Generated ', $Ctx.generated), @('     ATT&CK ', "v$($attack['version'])"), @('     Sector ', $(if ($sector) { $sector } else { 'All' })))) {
         $meta += (New-Run $pair[0] @{ size = 9; colour = $muted }) + (New-Run ([string]$pair[1]) @{ size = 9; bold = $true })
     }
     & $add (New-Para $meta @{ after = 14; rule = $script:W.Line })
+
+    if ($Ctx.soc) {
+        New-LrSocSection $Ctx $add $nxt
+        & $add (New-SectionHeading (& $nxt) 'Detection coverage' 'MITRE ATT&CK at a glance')
+    }
 
     $scoreRuns = (New-Run ([string]$score) @{ size = 38; colour = $strong; font = $script:W.SansBold }) + (New-Run ' / 100' @{ size = 11; colour = $muted })
     $left = (New-TextPara 'COVERAGE SCORE' @{ size = 7; colour = $muted; bold = $true; font = $script:W.SansBold; spacing = 0.6 } @{ after = 0 }) + (New-Para $scoreRuns @{ after = 0; line = 1.0 })
@@ -343,6 +473,43 @@ function Build-LrWordReport([string]$Path, [hashtable]$Ctx) {
         }
     }
 
+    # ---------------- Threat exposure
+    $thTitle = if ($sector) { "What attackers targeting $sector use" } else { 'What attackers use most' }
+    & $add (New-SectionHeading (& $nxt) 'Threat exposure' $thTitle)
+    $intro = if ($sector) { "$($inSector.Count) threat groups in MITRE ATT&CK v$($attack['version']) have descriptions associating them with $sector. " } else { "MITRE ATT&CK v$($attack['version']) documents technique use by $($groups.Count) threat groups. " }
+    & $add (New-TextPara ($intro + 'The techniques below are used by the most of those groups and do not yet have validated coverage.') @{ size = 9.5 })
+    $rows = @($threatGaps | Select-Object -First 12 | ForEach-Object { , @($_.id, $_.name, "$(& $threatCount $_)/$($inSector.Count)", $script:StatusWord[$_.rolled], $_.rolledScore) })
+    & $add (New-DataTable @('ID', 'Technique', 'Groups', 'Status', 'Score') $rows @(0.75, 3.47, 0.8, 1.35, 0.7) @(0, 2, 4) @{ 3 = { param($v) $script:StatusColour[$wordToStatus[$v]] } })
+    if ($sector) {
+        $topGroups = @($inSector | Sort-Object { -@($groups[$_]['techniques']).Count } | Select-Object -First 8 | ForEach-Object { $groups[$_]['name'] })
+        & $add (New-TextPara ('Most active groups associated with the sector: ' + ($topGroups -join ', ') + '.') @{ size = 8.5; colour = $muted })
+    }
+    & $add (New-TextPara "Sector association is matched from keywords in MITRE's group descriptions; MITRE does not tag groups by sector." @{ size = 7.5; colour = $muted; italic = $true })
+
+    # ---------------- Validation plan
+    & $add (New-SectionHeading (& $nxt) 'Validation plan' 'Prove it fires - with Echo')
+    & $add (New-RichPara '**A rule with no alarm on record is a hypothesis, not a detection.** Use **Echo** to replay representative logs for each technique into the pipeline and confirm the full chain end to end: log source, Data Processor, MPE rule, AI Engine rule, alarm. Every rule proven this way moves its techniques from unvalidated to validated, and repeating the same use cases after changes gives the SOC a regression test for its detection content.')
+    $weightOf = {
+        param($r)
+        $best = 0
+        foreach ($id in $r.techniques) {
+            $pid2 = $id.Split('.')[0]
+            $rec = $parents | Where-Object { $_.id -eq $pid2 } | Select-Object -First 1
+            if ($rec) { $c = & $threatCount $rec; if ($c -gt $best) { $best = $c } }
+        }
+        $best
+    }
+    $tagged = @($noAlarm | Where-Object { $_.techniques.Count })
+    if ($tagged.Count) {
+        $ranked = @($tagged | ForEach-Object { [pscustomobject]@{ r = $_; w = (& $weightOf $_) } } | Sort-Object @{ Expression = { $_.w }; Descending = $true }, @{ Expression = { $_.r.name } } | Select-Object -First 12)
+        & $add (New-TextPara 'Recommended Echo replay order (rules with no alarm on record, ranked by the threat activity of the techniques they detect):' @{ size = 9; colour = $muted } @{ after = 4; keep = $true })
+        $techNames = @{}
+        foreach ($t in $attack['techniques']) { $techNames[$t['id']] = $t['name'] }
+        $rows = @($ranked | ForEach-Object { , @($_.r.name, (@($_.r.techniques | Select-Object -First 3) -join ', '), $_.w, "Emulate $($_.r.techniques[0]) $($techNames[$_.r.techniques[0]])") })
+        & $add (New-DataTable @('Rule', 'Techniques', 'Groups', 'Echo action') $rows @(3.0, 1.25, 0.62, 2.2) @(1, 2))
+    }
+    else { & $add (New-TextPara 'Every enabled rule with alarming on has raised an alarm. Schedule Echo regression runs to keep it that way.' @{ size = 9.5 }) }
+
     # ---------------- Rule health
     & $add (New-SectionHeading (& $nxt) 'Detection health' 'Are the detections alive?')
     & $add (New-KpiTiles @(
@@ -388,46 +555,10 @@ function Build-LrWordReport([string]$Path, [hashtable]$Ctx) {
         }
     }
 
-    # ---------------- Threat exposure
-    $thTitle = if ($sector) { "What attackers targeting $sector use" } else { 'What attackers use most' }
-    & $add (New-SectionHeading (& $nxt) 'Threat exposure' $thTitle)
-    $intro = if ($sector) { "$($inSector.Count) threat groups in MITRE ATT&CK v$($attack['version']) have descriptions associating them with $sector. " } else { "MITRE ATT&CK v$($attack['version']) documents technique use by $($groups.Count) threat groups. " }
-    & $add (New-TextPara ($intro + 'The techniques below are used by the most of those groups and do not yet have validated coverage.') @{ size = 9.5 })
-    $rows = @($threatGaps | Select-Object -First 12 | ForEach-Object { , @($_.id, $_.name, "$(& $threatCount $_)/$($inSector.Count)", $script:StatusWord[$_.rolled], $_.rolledScore) })
-    & $add (New-DataTable @('ID', 'Technique', 'Groups', 'Status', 'Score') $rows @(0.75, 3.47, 0.8, 1.35, 0.7) @(0, 2, 4) @{ 3 = { param($v) $script:StatusColour[$wordToStatus[$v]] } })
-    if ($sector) {
-        $topGroups = @($inSector | Sort-Object { -@($groups[$_]['techniques']).Count } | Select-Object -First 8 | ForEach-Object { $groups[$_]['name'] })
-        & $add (New-TextPara ('Most active groups associated with the sector: ' + ($topGroups -join ', ') + '.') @{ size = 8.5; colour = $muted })
-    }
-    & $add (New-TextPara "Sector association is matched from keywords in MITRE's group descriptions; MITRE does not tag groups by sector." @{ size = 7.5; colour = $muted; italic = $true })
-
-    # ---------------- Validation plan
-    & $add (New-SectionHeading (& $nxt) 'Validation plan' 'Prove it fires - with Echo')
-    & $add (New-RichPara '**A rule with no alarm on record is a hypothesis, not a detection.** Use **Echo** to replay representative logs for each technique into the pipeline and confirm the full chain end to end: log source, Data Processor, MPE rule, AI Engine rule, alarm. Every rule proven this way moves its techniques from unvalidated to validated, and repeating the same use cases after changes gives the SOC a regression test for its detection content.')
-    $weightOf = {
-        param($r)
-        $best = 0
-        foreach ($id in $r.techniques) {
-            $pid2 = $id.Split('.')[0]
-            $rec = $parents | Where-Object { $_.id -eq $pid2 } | Select-Object -First 1
-            if ($rec) { $c = & $threatCount $rec; if ($c -gt $best) { $best = $c } }
-        }
-        $best
-    }
-    $tagged = @($noAlarm | Where-Object { $_.techniques.Count })
-    if ($tagged.Count) {
-        $ranked = @($tagged | ForEach-Object { [pscustomobject]@{ r = $_; w = (& $weightOf $_) } } | Sort-Object @{ Expression = { $_.w }; Descending = $true }, @{ Expression = { $_.r.name } } | Select-Object -First 12)
-        & $add (New-TextPara 'Recommended Echo replay order (rules with no alarm on record, ranked by the threat activity of the techniques they detect):' @{ size = 9; colour = $muted } @{ after = 4; keep = $true })
-        $techNames = @{}
-        foreach ($t in $attack['techniques']) { $techNames[$t['id']] = $t['name'] }
-        $rows = @($ranked | ForEach-Object { , @($_.r.name, (@($_.r.techniques | Select-Object -First 3) -join ', '), $_.w, "Emulate $($_.r.techniques[0]) $($techNames[$_.r.techniques[0]])") })
-        & $add (New-DataTable @('Rule', 'Techniques', 'Groups', 'Echo action') $rows @(3.0, 1.25, 0.62, 2.2) @(1, 2))
-    }
-    else { & $add (New-TextPara 'Every enabled rule with alarming on has raised an alarm. Schedule Echo regression runs to keep it that way.' @{ size = 9.5 }) }
-
     # ---------------- Actions
     & $add (New-SectionHeading (& $nxt) 'Recommended actions' 'Next 30 days')
     $actions = New-Object System.Collections.Generic.List[object]
+    if ($Ctx.soc -and $Ctx.soc['kpis']['notOpened']) { $actions.Add(@('Clear the alarm backlog', "$(Get-Plural ([int]$Ctx.soc['kpis']['notOpened']) 'AI Engine alarm' 'AI Engine alarms') from the last $($Ctx.soc['days']) days $(if ([int]$Ctx.soc['kpis']['notOpened'] -eq 1) { 'has' } else { 'have' }) not been opened by an analyst yet. Triage these first: an alarm nobody has looked at gives no protection.")) }
     if ($dark.Count) { $actions.Add(@('Restore log sources', "Log source types gone dark: $(Join-Names @($dark | Select-Object -First 3 | ForEach-Object { $_.product })). Check the agent, collection and log forwarding for each, or retire the log sources and rules if the system is gone.")) }
     if ($quiet.Count) { $actions.Add(@('Restore quiet detections', "Investigate the rules that have stopped firing ($($quiet.Count)), starting with $(Join-Names @($quiet | Select-Object -First 3 | ForEach-Object { $_.name })). Confirm the log sources are still sending and parsing.")) }
     if ($noAlarm.Count) { $actions.Add(@('Validate with Echo', "Run Echo replays for the rules with no alarm on record ($($noAlarm.Count)), in the order above. Target: validated coverage from $valPct% towards $covPct%.")) }
@@ -454,10 +585,11 @@ function Build-LrWordReport([string]$Path, [hashtable]$Ctx) {
         'Coverage Score: the average technique score across all ATT&CK parent techniques. It measures proven detection, so it is deliberately lower than raw mapping coverage.',
         "Mapping: a rule maps to a technique or sub-technique when its name contains the ID (for example _T1078 or _T1078.004); a sub-technique also counts towards its parent. Rules without an ID are not counted, so coverage depends on naming discipline. Firing evidence comes from alarms in the last $($Ctx.alarmDays) days, so a rule that fires without raising an alarm cannot be validated here.",
         'Sources: AI Engine rules and alarm history from the LogRhythm databases, log source health from the Admin API, and the MITRE ATT&CK Enterprise dataset for techniques and threat groups. Only enabled AI Engine rules are counted.',
+        $(if ($Ctx.soc) { "SOC performance covers the last $($Ctx.soc['days']) days, compared with the $($Ctx.soc['days']) days before, using the same definitions as the LogRhythm Grafana alarming dashboard. MTTD is the average time from an AI Engine alarm being raised to an analyst first opening it; MTTR is the average time from raised to closed, not counting auto-closed alarms. Alarms are counted from the alarm database, cases from Case Management, logs processed from the LogMart statistics, priority from the AI Engine event behind each alarm, and analyst actions from the wording of alarm history comments." } else { '' }),
         'The interactive HTML report produced alongside this document contains the full matrix, every rule and technique, and lets each reader tailor the view to their sector and platforms.',
         "Generated by LogRhythm Outcomes Navigator v$($Ctx.version)."
     )
-    foreach ($m in $method) { & $add (New-TextPara $m @{ size = 8.5; colour = $muted } @{ after = 5 }) }
+    foreach ($m in @($method | Where-Object { $_ })) { & $add (New-TextPara $m @{ size = 8.5; colour = $muted } @{ after = 5 }) }
     foreach ($note in $Ctx.dataNotes) { & $add (New-TextPara "Data note: $note" @{ size = 8.5; colour = $script:W.Amber } @{ after = 5 }) }
     & $add (New-TextPara $script:MitreNotice @{ size = 6.5; colour = '9AA1AC' } @{ after = 0; before = 10; line = 1.2 })
 
@@ -481,7 +613,7 @@ function Build-LrWordReport([string]$Path, [hashtable]$Ctx) {
         $picture = "<w:r><w:drawing><wp:inline distT=`"0`" distB=`"0`" distL=`"0`" distR=`"0`"><wp:extent cx=`"$cx`" cy=`"$cy`"/><wp:docPr id=`"1`" name=`"Logo`" descr=`"Logo`"/><a:graphic><a:graphicData uri=`"http://schemas.openxmlformats.org/drawingml/2006/picture`"><pic:pic><pic:nvPicPr><pic:cNvPr id=`"1`" name=`"logo.png`"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=`"rIdLogo`"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=`"0`" y=`"0`"/><a:ext cx=`"$cx`" cy=`"$cy`"/></a:xfrm><a:prstGeom prst=`"rect`"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>" + (New-Run '  ' @{ size = 8.5 })
     }
     $headerRuns = $picture + (New-Run 'LOGRHYTHM SIEM' @{ size = 8.5; colour = $strong; bold = $true; font = $script:W.SansBold; spacing = 1.2 }) +
-        (New-Run '   |   MITRE ATT&CK Coverage Briefing' @{ size = 8.5; colour = $muted }) + (New-Run "   |   $($Ctx.deployment)  -  $($Ctx.generated.Substring(0, 10))" @{ size = 8; colour = $muted })
+        (New-Run $(if ($Ctx.soc) { '   |   SOC and MITRE ATT&CK Briefing' } else { '   |   MITRE ATT&CK Coverage Briefing' }) @{ size = 8.5; colour = $muted }) + (New-Run "   |   $($Ctx.deployment)  -  $($Ctx.generated.Substring(0, 10))" @{ size = 8; colour = $muted })
     $header = "$head<w:hdr $ns>$(New-Para $headerRuns @{ after = 0; rule = $script:W.Line })</w:hdr>"
     $pageField = '<w:r><w:rPr><w:rFonts w:ascii="Segoe UI" w:hAnsi="Segoe UI"/><w:color w:val="6B7280"/><w:sz w:val="15"/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:rPr><w:rFonts w:ascii="Segoe UI" w:hAnsi="Segoe UI"/><w:color w:val="6B7280"/><w:sz w:val="15"/></w:rPr><w:instrText xml:space="preserve">PAGE</w:instrText></w:r><w:r><w:rPr><w:rFonts w:ascii="Segoe UI" w:hAnsi="Segoe UI"/><w:color w:val="6B7280"/><w:sz w:val="15"/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:rFonts w:ascii="Segoe UI" w:hAnsi="Segoe UI"/><w:color w:val="6B7280"/><w:sz w:val="15"/></w:rPr><w:t>1</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii="Segoe UI" w:hAnsi="Segoe UI"/><w:color w:val="6B7280"/><w:sz w:val="15"/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>'
     $footer = "$head<w:ftr $ns>$(New-Para ((New-Run 'Confidential  -  Internal security use  -  Page ' @{ size = 7.5; colour = $muted }) + $pageField) @{ after = 0 })</w:ftr>"

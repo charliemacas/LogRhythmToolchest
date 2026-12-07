@@ -84,3 +84,49 @@ function Get-AssetText([string]$Name) { return [Text.Encoding]::UTF8.GetString((
 
 function Read-TextFile([string]$Path) { return [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) }
 function Write-TextFile([string]$Path, [string]$Text) { [IO.File]::WriteAllText($Path, $Text, $script:Utf8NoBom) }
+
+# SOC metrics formatting, shared by the Word briefing and the email
+function Format-SocDuration($Seconds) {
+    if ($null -eq $Seconds) { return '-' }
+    $ts = [TimeSpan]::FromSeconds([math]::Round([double]$Seconds))
+    $hms = '{0:00}:{1:00}:{2:00}' -f $ts.Hours, $ts.Minutes, $ts.Seconds
+    if ($ts.Days -ge 1) { return "$($ts.Days)d $hms" }
+    return $hms
+}
+function Format-SocShortDuration([double]$Seconds) {
+    $ts = [TimeSpan]::FromSeconds([math]::Round([math]::Abs($Seconds)))
+    if ($ts.TotalDays -ge 1) { return '{0}d {1}h' -f $ts.Days, $ts.Hours }
+    if ($ts.TotalHours -ge 1) { return '{0}h {1:00}m' -f $ts.Hours, $ts.Minutes }
+    if ($ts.TotalMinutes -ge 1) { return '{0}m {1:00}s' -f $ts.Minutes, $ts.Seconds }
+    return '{0}s' -f $ts.Seconds
+}
+function Format-SocCount($N) {
+    if ($null -eq $N) { return '-' }
+    $n = [double]$N
+    if ($n -ge 1e9) { return '{0:0.0} bn' -f ($n / 1e9) }
+    if ($n -ge 1e6) { return '{0:0.0} M' -f ($n / 1e6) }
+    if ($n -ge 1e5) { return '{0:0} k' -f ($n / 1e3) }
+    return '{0:N0}' -f $n
+}
+# Change on the previous period of the same length. good: $true better, $false worse, $null no change, no data or neither
+function Get-SocDelta($Cur, $Prev, [string]$Period, [switch]$Duration, [switch]$LowerIsBetter) {
+    if ($null -eq $Cur -or $null -eq $Prev) { return @{ text = "no figure for the previous $Period"; good = $null } }
+    $c = [double]$Cur
+    $p = [double]$Prev
+    if ($Duration) {
+        $d = $c - $p
+        if ([math]::Abs($d) -lt 1) { return @{ text = "same as the previous $Period"; good = $null } }
+        $text = "$(if ($d -gt 0) { 'up' } else { 'down' }) $(Format-SocShortDuration $d) on the previous $Period"
+    }
+    else {
+        if ($p -eq 0) {
+            if ($c -eq 0) { return @{ text = "same as the previous $Period"; good = $null } }
+            return @{ text = "none in the previous $Period"; good = $null }
+        }
+        $d = [math]::Round(($c - $p) / $p * 100)
+        if ($d -eq 0) { return @{ text = "same as the previous $Period"; good = $null } }
+        $text = "$(if ($d -gt 0) { 'up' } else { 'down' }) $([math]::Abs($d))% on the previous $Period"
+    }
+    $good = if ($LowerIsBetter) { $d -lt 0 } else { $null }
+    return @{ text = $text; good = $good }
+}
