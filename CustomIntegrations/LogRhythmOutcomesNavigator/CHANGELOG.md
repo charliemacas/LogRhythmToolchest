@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Scheduled runs with a SQL login:** `-SaveSqlCredential` saves a SQL login and password to an encrypted file, and `-SqlCredentialFile` reads it, so a scheduled task can use a SQL login without a prompt or a password in an environment variable. `-SaveApiToken` and `-ApiTokenFile` do the same for the Admin API token. Both files use Windows DPAPI, like `-SmtpCredentialFile`, so only the account that saved them, on the same computer, can read them.
+- **One SQL password prompt:** with `-SqlUser` and no saved password, the password is now asked for once per run instead of once for rules and again for alarms.
+
 ## 1.0.5 - 2026-11-30
 
 - **Alarm retention:** the default windows now fit LogRhythm's usual 90-day alarm retention. A rule is active (validated) with an alarm in the last 60 days, gone quiet if its last alarm was 60 to 90 days ago, and has no alarm on record with none in 90 days. Before, the 90-day active window filled the whole retention, so no rule could ever show as gone quiet. The script also reads how far back the alarm history really goes. If it's shorter, it uses that and says so at the top of the report.

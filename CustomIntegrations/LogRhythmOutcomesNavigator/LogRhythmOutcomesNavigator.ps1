@@ -21,9 +21,17 @@
     Database holding alarm history. Default: LogRhythm_Alarms.
 
 .PARAMETER SqlUser
-    SQL login to use, for example sa. The password is read from LR_SQL_PASSWORD, or asked for. Leave it out to
-    use the Windows account running PowerShell. Domain accounts (DOMAIN\user) can't be given here: run PowerShell
-    as that account instead, for example: runas /user:DOMAIN\user powershell
+    SQL login to use, for example sa. The password is read from -SqlCredentialFile, then LR_SQL_PASSWORD, or asked
+    for. Leave it out to use the Windows account running PowerShell. Domain accounts (DOMAIN\user) can't be given
+    here: run PowerShell as that account instead, for example: runas /user:DOMAIN\user powershell
+
+.PARAMETER SqlCredentialFile
+    Encrypted file holding the SQL login and password, for scheduled runs. Create it with -SaveSqlCredential, as the
+    same Windows account and on the same computer that will run the job. The login in the file is used unless
+    -SqlUser is also given.
+
+.PARAMETER SaveSqlCredential
+    Ask for the SQL login and password, save them encrypted to -SqlCredentialFile, and exit.
 
 .PARAMETER PMHost
     Host name or IP address of the Platform Manager, for the Admin API. Default: localhost.
@@ -33,6 +41,13 @@
 
 .PARAMETER BaseUrl
     Full base URL of the API gateway, for example https://pm.example.local:8501. Overrides -PMHost and -Port.
+
+.PARAMETER ApiTokenFile
+    Encrypted file holding the Admin API token, for scheduled runs. Create it with -SaveApiToken, as the same Windows
+    account and on the same computer that will run the job. Used before LR_API_TOKEN.
+
+.PARAMETER SaveApiToken
+    Ask for the Admin API token, save it encrypted to -ApiTokenFile, and exit.
 
 .PARAMETER SkipCertificateCheck
     Accept the Platform Manager's certificate even if it is self-signed (common on LogRhythm deployments).
@@ -122,6 +137,10 @@
 
 .EXAMPLE
     .\LogRhythmOutcomesNavigator.ps1 -NoSurface -Deployment "Contoso" -SmtpServer smtp.contoso.com -MailFrom siem@contoso.com -MailTo "soc@contoso.com,ciso@contoso.com"
+
+.EXAMPLE
+    .\LogRhythmOutcomesNavigator.ps1 -SaveSqlCredential -SqlCredentialFile C:\LogRhythm\Scripts\sql.cred
+    .\LogRhythmOutcomesNavigator.ps1 -SqlCredentialFile C:\LogRhythm\Scripts\sql.cred -NoSurface -NoOpen -Deployment "Contoso"
 #>
 [CmdletBinding()]
 param(
@@ -129,9 +148,13 @@ param(
     [string]$SqlDatabase = 'LogRhythmEMDB',
     [string]$SqlAlarmDatabase = 'LogRhythm_Alarms',
     [string]$SqlUser = '',
+    [string]$SqlCredentialFile = '',
+    [switch]$SaveSqlCredential,
     [string]$PMHost = 'localhost',
     [int]$Port = 8501,
     [string]$BaseUrl = '',
+    [string]$ApiTokenFile = '',
+    [switch]$SaveApiToken,
     [switch]$SkipCertificateCheck,
     [string]$Deployment = $env:COMPUTERNAME,
     [string]$Sector = '',
@@ -2436,6 +2459,36 @@ if ($SaveSmtpCredential) {
     Write-Info "Saved, encrypted for $([Environment]::UserDomainName)\$([Environment]::UserName) on $env:COMPUTERNAME only: $SmtpCredentialFile"
     return
 }
+if ($SaveSqlCredential) {
+    if (-not $SqlCredentialFile) { throw 'Give -SqlCredentialFile with the path to save the SQL login to.' }
+    $credential = if ($SqlUser) { Get-Credential -UserName $SqlUser -Message 'SQL login and password for the LogRhythm databases' }
+                  else { Get-Credential -Message 'SQL login (for example sa) and password for the LogRhythm databases' }
+    if (-not $credential) { throw 'No credential entered.' }
+    if ($credential.UserName -match '\\') { throw "'$($credential.UserName)' is a Windows account. Only SQL logins such as sa can be saved: for a Windows account, run the job as that account and leave out -SqlUser." }
+    $credential | Export-Clixml -Path $SqlCredentialFile
+    Write-Info "Saved, encrypted for $([Environment]::UserDomainName)\$([Environment]::UserName) on $env:COMPUTERNAME only: $SqlCredentialFile"
+    return
+}
+if ($SaveApiToken) {
+    if (-not $ApiTokenFile) { throw 'Give -ApiTokenFile with the path to save the API token to.' }
+    $secure = Read-Host 'LogRhythm API token' -AsSecureString
+    if (-not $secure -or $secure.Length -eq 0) { throw 'No token entered.' }
+    $secure | Export-Clixml -Path $ApiTokenFile
+    Write-Info "Saved, encrypted for $([Environment]::UserDomainName)\$([Environment]::UserName) on $env:COMPUTERNAME only: $ApiTokenFile"
+    return
+}
+function ConvertFrom-SecureText([Security.SecureString]$Secure) {
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
+    try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+}
+$script:SqlPassword = $null
+if ($SqlCredentialFile -and -not $FromRaw) {
+    try { $sqlCredential = Import-Clixml -Path $SqlCredentialFile }
+    catch { throw "Could not read $SqlCredentialFile. It can only be read by the Windows account that created it, on the same computer: run -SaveSqlCredential again as the account that runs this job. ($($_.Exception.Message))" }
+    if (-not $SqlUser) { $SqlUser = $sqlCredential.UserName }
+    $script:SqlPassword = ConvertFrom-SecureText $sqlCredential.Password
+}
 $sendMail = [bool]($SmtpServer -or $MailPickupFolder)
 $mailCredential = $null
 if ($sendMail) {
@@ -2510,14 +2563,14 @@ public class LrMitreTrustAllCerts : ICertificatePolicy {
         [Net.ServicePointManager]::CertificatePolicy = New-Object LrMitreTrustAllCerts
     }
     if (-not $script:BaseUrlValue) { $script:BaseUrlValue = "https://${PMHost}:$Port" }
-    $token = $env:LR_API_TOKEN
-    if (-not $token) {
-        $secure = Read-Host 'LogRhythm API token' -AsSecureString
-        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
-        try { $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
-        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+    $token = $null
+    if ($ApiTokenFile) {
+        try { $token = ConvertFrom-SecureText (Import-Clixml -Path $ApiTokenFile) }
+        catch { throw "Could not read $ApiTokenFile. It can only be read by the Windows account that created it, on the same computer: run -SaveApiToken again as the account that runs this job. ($($_.Exception.Message))" }
     }
-    if (-not $token) { throw 'No API token provided. Set LR_API_TOKEN or paste a token when asked, or use -NoSurface to skip log sources.' }
+    if (-not $token) { $token = $env:LR_API_TOKEN }
+    if (-not $token) { $token = ConvertFrom-SecureText (Read-Host 'LogRhythm API token' -AsSecureString) }
+    if (-not $token) { throw 'No API token provided. Use -ApiTokenFile, set LR_API_TOKEN or paste a token when asked, or use -NoSurface to skip log sources.' }
     $script:ApiHeaders = @{ Authorization = "Bearer $token"; Accept = 'application/json' }
 }
 $script:BaseUrlValue = $BaseUrl.TrimEnd('/')
@@ -2721,12 +2774,11 @@ function New-LrSqlConnection {
     $builder['TrustServerCertificate'] = $true
     if ($SqlUser -match '\\') { throw "-SqlUser only takes SQL logins such as sa. '$SqlUser' is a Windows account: leave out -SqlUser and run PowerShell as that account instead (runas /user:$SqlUser powershell)." }
     if ($SqlUser) {
-        $password = $env:LR_SQL_PASSWORD
+        $password = $script:SqlPassword
+        if (-not $password) { $password = $env:LR_SQL_PASSWORD }
         if (-not $password) {
-            $secure = Read-Host "SQL password for $SqlUser" -AsSecureString
-            $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
-            try { $password = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
-            finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+            $script:SqlPassword = ConvertFrom-SecureText (Read-Host "SQL password for $SqlUser" -AsSecureString)
+            $password = $script:SqlPassword
         }
         $builder['User ID'] = $SqlUser
         $builder['Password'] = $password

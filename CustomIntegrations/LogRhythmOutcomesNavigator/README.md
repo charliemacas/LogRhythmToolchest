@@ -67,7 +67,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 - **`-Deployment`** names the reports and keeps each deployment's runs in their own folder.
 - **`-Sector`** ranks threats by the groups that target that sector, in both the HTML report and the Word briefing. Run `-ListSectors` to see the options.
-- **`-SqlUser`** asks for the password twice, once for rules and once for alarms. To avoid that, set `$env:LR_SQL_PASSWORD` first. Neither the password nor the API token is written to disk.
+- **`-SqlUser`** asks for the password once per run. To avoid the prompt, set `$env:LR_SQL_PASSWORD` first, or save the login to an encrypted file with `-SaveSqlCredential` (see [Run it as a scheduled task](#run-it-as-a-scheduled-task)). Nothing is written to disk unless you save it that way.
 
 The reports are written to `output\<deployment>\<date and time>\` next to the script. That folder holds just the two files people read: the HTML report and the Word briefing. The HTML file is self-contained, so you can copy it to any computer and open it in a browser. Everything else (CSV files, the ATT&CK Navigator layer, `snapshot.json` for the **Changes** tab, `sql_schema.txt` and any `-SaveRaw` files) goes in a `data` subfolder. Leave `data` in place if you want the next run to show changes.
 
@@ -146,7 +146,9 @@ Each additional rule in the same state adds 5 points within the band. The Covera
 |---|---|---|
 | `-SqlServer` | `localhost` | SQL Server holding the LogRhythm databases |
 | `-SqlDatabase`, `-SqlAlarmDatabase` | `LogRhythmEMDB`, `LogRhythm_Alarms` | Database names |
-| `-SqlUser` | Windows login | SQL login. The password comes from `LR_SQL_PASSWORD`, or you're asked for it |
+| `-SqlUser` | Windows login | SQL login. The password comes from `-SqlCredentialFile`, then `LR_SQL_PASSWORD`, or you're asked for it |
+| `-SqlCredentialFile`, `-SaveSqlCredential` | | SQL login and password saved in an encrypted file, for scheduled runs |
+| `-ApiTokenFile`, `-SaveApiToken` | | Admin API token saved in an encrypted file, for scheduled runs |
 | `-PMHost`, `-Port`, `-BaseUrl` | `localhost`, 8501 | Where the Admin API is, for log sources |
 | `-SkipCertificateCheck` | | Accept a self-signed Platform Manager certificate |
 | `-StaleDays` | 60 | Days within which an alarm makes a rule active. An older last alarm makes it gone quiet |
@@ -163,7 +165,7 @@ Each additional rule in the same state adds 5 points within the band. The Covera
 | `-MailSubject`, `-MailTemplateFile` | built in | Your own subject line or email body |
 | `-MailPickupFolder <folder>` | | Write the email to a folder as an `.eml` file instead of sending it |
 
-To skip the API token prompt, for example in a scheduled task, set `LR_API_TOKEN`. Run the report weekly to get useful results in the **Changes** tab.
+To skip the API token prompt, for example in a scheduled task, use `-ApiTokenFile` or set `LR_API_TOKEN`. Run the report weekly to get useful results in the **Changes** tab.
 
 ---
 
@@ -204,11 +206,24 @@ Then add `-SmtpCredentialFile C:\LogRhythm\Scripts\smtp.cred -SmtpPort 587 -Smtp
 
 ### Run it as a scheduled task
 
-Run the task as a Windows account with read access to both databases. The script then signs in to SQL with that account and never asks for a password. If the account can't be given database access, set `LR_SQL_PASSWORD` for it and add `-SqlUser`.
+A scheduled run can't answer a prompt, so it needs to sign in to SQL, and to the API if you want log sources, without one. There are two ways:
+
+- **A Windows account with read access to both databases (simplest).** Run the task as that account and leave out `-SqlUser`. Nothing needs saving.
+- **A SQL login, such as a read-only reporting login.** Save it once to an encrypted file, then give the file to the task with `-SqlCredentialFile`. Do the same for the API token with `-SaveApiToken` and `-ApiTokenFile`, or use `-NoSurface` to skip log sources.
+
+Save the files **as the account that will run the task, on the same server.** They're encrypted with Windows DPAPI, so no other account or computer can read them. To save them as a service account, open PowerShell as that account first, for example `runas /user:DOMAIN\svc-account powershell`.
+
+```powershell
+.\LogRhythmOutcomesNavigator.ps1 -SaveSqlCredential -SqlCredentialFile "C:\LogRhythm\Scripts\Outcomes Navigator\sql.cred"
+.\LogRhythmOutcomesNavigator.ps1 -SaveApiToken -ApiTokenFile "C:\LogRhythm\Scripts\Outcomes Navigator\api.token"
+```
+
+Then register the task. This example uses a SQL credential file and an anonymous SMTP relay on port 25:
 
 ```powershell
 $taskArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\LogRhythm\Scripts\Outcomes Navigator\LogRhythmOutcomesNavigator.ps1" ' +
-        '-NoSurface -Deployment "Contoso" -Sector "Financial services" -SmtpServer smtp.contoso.com -MailFrom siem@contoso.com -MailTo "soc@contoso.com"'
+        '-SqlCredentialFile "C:\LogRhythm\Scripts\Outcomes Navigator\sql.cred" -NoSurface -Deployment "Contoso" -Sector "Financial services" ' +
+        '-SmtpServer smtp.contoso.com -MailFrom siem@contoso.com -MailTo "soc@contoso.com"'
 $action  = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $taskArgs
 $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday -At 7am
 Register-ScheduledTask -TaskName 'LogRhythm Outcomes Navigator' -Action $action -Trigger $trigger -User 'DOMAIN\svc-account' -Password (Read-Host 'Password')
@@ -236,6 +251,7 @@ The reports list your rule names, log sources and detection gaps. Each SQL run a
 | `The API refused the token (HTTP 401 or 403)` | Check the token, or use `-NoSurface` |
 | `Could not reach ...` | Check the API host and port. If the certificate is self-signed, add `-SkipCertificateCheck` |
 | `The reports were written, but the email could not be sent` | Check `-SmtpServer` and `-SmtpPort`, that this server may relay through it, and the login. Try `-MailPickupFolder` to check the email itself |
+| `Could not read ... sql.cred` or `api.token` | The file was made by another account or on another computer. Run `-SaveSqlCredential` or `-SaveApiToken` again as the account that runs the job |
 | `Could not read ... smtp.cred` | The credential file was made by another account or on another computer. Run `-SaveSmtpCredential` again as the account that runs the job |
 | `This script is incomplete`, or a `missing the terminator` error | The paste was cut short. Copy the whole file again |
 | `The data embedded in this script is damaged` | The paste changed some of the text. Copy the whole file again |
