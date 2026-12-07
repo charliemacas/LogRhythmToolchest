@@ -6,6 +6,7 @@
 - **Word briefing order:** SOC performance comes first, then MITRE ATT&CK coverage. Detection health and log sources move down, after the validation plan.
 - **Untagged rules:** the Word briefing lists the enabled rules with no technique ID in the name (up to 15, rules that raise alarms first), so the briefing doubles as a tagging work list. The email gives their count, also available as the `%%RULES_UNTAGGED%%` token.
 - **Subject and logo:** the default subject is now `Weekly SOC Report - <period>`, for example `Weekly SOC Report - 30 Nov to 7 Dec 2026`, and the email heading matches. `-LogoFile` adds a company logo to the email (embedded, so Outlook shows it) and to the HTML report.
+- **Tidier email and files:** the email heading and logo are centred with a larger title, the report files are named after the deployment and date (for example `Contoso_SOC_Briefing_2026-12-07.docx`), and the note that rules come from `dbo.AIERule` now appears in the console only.
 - **Alarms not opened:** alarms closed without being opened (auto-closed, or closed from the alarm list) are now counted separately, instead of as waiting for a response.
 - **Email:** SOC performance tiles (MTTD, MTTR, alarms, cases, with the change on the previous period) at the top of the built-in template, and new tokens for your own templates. The default subject now gives MTTD and MTTR.
 

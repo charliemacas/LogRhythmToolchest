@@ -267,10 +267,11 @@ function Get-DefaultMailTemplate {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6"><tr><td align="center" style="padding:24px 12px">
 <table role="presentation" width="640" cellpadding="0" cellspacing="0" style="max-width:640px;background:#ffffff;border:1px solid #e5e7eb">
 %%LOGO_ROW%%
-  <tr><td style="background:#0b1220;padding:20px 24px;border-bottom:4px solid #22c55e">
-    <div style="font-size:11px;letter-spacing:1px;color:#22c55e;font-weight:bold">LOGRHYTHM OUTCOMES NAVIGATOR</div>
-    <div style="font-size:20px;color:#ffffff;font-weight:bold;margin-top:4px">%%REPORT_TITLE%%: %%DEPLOYMENT%%</div>
-    <div style="font-size:12px;color:#9ca3af;margin-top:4px">%%REPORT_PERIOD_LINE%%Generated %%GENERATED%% &bull; Sector: %%SECTOR%%</div>
+  <tr><td align="center" style="background:#0b1220;padding:28px 24px 24px 24px;border-bottom:4px solid #22c55e;text-align:center">
+    <div style="font-size:12px;letter-spacing:2px;color:#22c55e;font-weight:bold">LOGRHYTHM OUTCOMES NAVIGATOR</div>
+    <div style="font-size:28px;line-height:34px;color:#ffffff;font-weight:bold;margin-top:8px">%%REPORT_TITLE%%: %%DEPLOYMENT%%</div>
+    <div style="font-size:15px;color:#d1d5db;margin-top:8px">%%REPORT_PERIOD%%</div>
+    <div style="font-size:12px;color:#9ca3af;margin-top:6px">Generated %%GENERATED%% &bull; Sector: %%SECTOR%%</div>
   </td></tr>
 %%SOC_SECTION%%
   <tr><td style="padding:20px 24px 4px 24px">
@@ -837,7 +838,9 @@ function Get-SqlAieRules {
         }
     }
     $statusNote = if ($map.status) { "Status comes from the $($map.status) column." } else { 'No status column was recognised, so every rule counts as enabled.' }
-    Add-DataNote "AI Engine rules were read from the database table dbo.AIERule, which may include rules not deployed to an AI Engine server, so coverage could be overstated. $statusNote"
+    # Console only: worth knowing when running by hand, but not for every reader of the reports
+    $tableNote = "AI Engine rules were read from the database table dbo.AIERule, which may include rules not deployed to an AI Engine server, so coverage could be overstated. $statusNote"
+    if ($map.status) { Write-Warn $tableNote } else { Add-DataNote $tableNote }
     Write-Info "$($converted.Count) rules read from SQL. Column details saved to sql_schema.txt"
     if (-not $converted.Count) { Add-DataNote "The table dbo.AIERule returned no rules, so this report shows no coverage." }
     if (-not $map.alarmRule) { throw "dbo.AIERule has no AlarmRuleID column, so alarms cannot be linked to rules. Columns: $($columns -join ', ')" }
@@ -1397,14 +1400,16 @@ $tokens = [ordered]@{
     '%%MATRIX_CSV%%' = (ConvertTo-JsonText $csvEmbed); '%%MATRIX_JSON%%' = (ConvertTo-JsonText $matrix.ToArray())
 }
 foreach ($k in $tokens.Keys) { $html = $html.Replace($k, [string]$tokens[$k]) }
-$htmlPath = Join-Path $outDir "mitre_coverage_report_$stamp.html"
+# Short names for the files people open; the run folder already carries the full time stamp
+$day = $now.ToString('yyyy-MM-dd')
+$htmlPath = Join-Path $outDir "${safeDeployment}_MITRE_Coverage_$day.html"
 Write-TextFile $htmlPath $html
 
 # Word briefing
 $wordPath = ''
 if (-not $NoWord) {
     try {
-        $wordPath = Join-Path $outDir "mitre_coverage_briefing_$stamp.docx"
+        $wordPath = Join-Path $outDir "${safeDeployment}_$(if ($soc -and (Get-Field $soc 'ok')) { 'SOC' } else { 'MITRE' })_Briefing_$day.docx"
         Build-LrWordReport -Path $wordPath -Ctx @{
             deployment = $Deployment; generated = $generated; staleDays = $StaleDays; alarmDays = $AlarmDays; silentDays = $SilentDays; version = $script:Version
             kpis = $kpis; matrix = $matrix.ToArray(); attack = $attack; sector = [string]$sectorName; rules = $rules.ToArray(); parents = $parents
@@ -1499,7 +1504,7 @@ if ($sendMail) {
     $logoRow = ''
     if ($script:Logo) {
         $size = if ($script:Logo.height) { " height=`"40`" width=`"$([int][math]::Round(40 * $script:Logo.width / $script:Logo.height))`"" } else { ' height="40"' }
-        $logoRow = "  <tr><td style=`"background:#ffffff;padding:14px 24px;border-bottom:1px solid #e5e7eb`"><img src=`"cid:companylogo`"$size alt=`"$(& $enc $Deployment)`" style=`"display:block;border:0;height:40px`"></td></tr>"
+        $logoRow = "  <tr><td align=`"center`" style=`"background:#ffffff;padding:16px 24px;border-bottom:1px solid #e5e7eb;text-align:center`"><img src=`"cid:companylogo`"$size alt=`"$(& $enc $Deployment)`" style=`"display:block;margin:0 auto;border:0;height:40px`"></td></tr>"
     }
     $mailTokens = [ordered]@{
         '%%REPORT_TITLE%%' = $(if ($socOk) { $reportName } else { 'MITRE ATT&amp;CK coverage' }); '%%SOC_SECTION%%' = $socHtml; '%%SOC_DAYS%%' = $SocDays

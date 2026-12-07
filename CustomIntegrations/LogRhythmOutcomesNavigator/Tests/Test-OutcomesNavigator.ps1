@@ -185,8 +185,8 @@ Assert-Equal 'one email written to the pickup folder' 1 $eml.Count
 if ($eml.Count) {
     $mailText = [IO.File]::ReadAllText($eml[0].FullName)
     Assert-Equal 'email has both recipients' $true ($mailText -match 'soc@example.com' -and $mailText -match 'ciso@example.com')
-    Assert-Equal 'email attaches the HTML report' $true ($mailText -match 'mitre_coverage_report_\d')
-    Assert-Equal 'email attaches the Word briefing' $true ($mailText -match 'mitre_coverage_briefing_\d')
+    Assert-Equal 'email attaches the HTML report' $true ($mailText -match 'Test_MITRE_Coverage_\d{4}-\d{2}-\d{2}\.html')
+    Assert-Equal 'email attaches the Word briefing' $true ($mailText -match 'Test_SOC_Briefing_\d{4}-\d{2}-\d{2}\.docx')
     Assert-Equal 'email template has no tokens left' 0 ([regex]::Matches($mailText, '%%[A-Z_]+%%').Count)
     $decoded = [regex]::Replace(($mailText -replace "=`r?`n", ''), '=([0-9A-F]{2})', { param($m) [char][Convert]::ToInt32($m.Groups[1].Value, 16) })
     Assert-Equal 'email has the untagged rule count' $true ($decoded -match 'no technique ID \(not counted in coverage\)</td><td align="right"><b>1</b>')
