@@ -18,7 +18,7 @@ Enabled AIE rules ─► Which fired? ─► Drilldown logs ─► .llx per rule
 ```
 
 1. **List the enabled AIE rules** from the EMDB (or a CSV).
-2. **Find which fired** in the lookback period, using the LogRhythm Alarm API.
+2. **Find which fired** in the lookback period, using the LogRhythm Alarm API. Alarms are matched to rules by the rule name, or by the rule's Common Event name when the two aren't synced.
 3. **Fetch the triggering logs** for the newest alarm of each rule, using the AIE Drilldown API.
 4. **Package them as a `.llx`** (LogRhythm log export), keeping every log exactly as received.
 5. **Create the Echo use case** through Echo's API, titled with the alarm name, with each log under its own log source type.
@@ -43,15 +43,20 @@ cd C:\Tools\LogRhythmToolchest-main\CustomIntegrations\EchoSyncTool
 Then, once per PowerShell window:
 
 ```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force   # this window only; the scripts aren't signed
 Get-ChildItem -Recurse | Unblock-File
 $env:LR_API_TOKEN = Read-Host 'LogRhythm API token'
 
 # Connection settings used by every command below. Change the hosts to match yours.
 $c = @{ SqlServer = 'localhost'; LrApiBaseUrl = 'https://localhost:8501'
         EchoBaseUrl = 'https://localhost:33333'; SkipCertificateCheck = $true }
+
+# Only if needed (remove the # to use):
+# $c.SqlCredential  = Get-Credential    # SQL needs a SQL login rather than your Windows account
+# $c.EchoCredential = Get-Credential    # Echo's API needs a login (HTTP 401/403 without one)
 ```
 
-Each run writes to a new `EchoCoverage_<date>_<time>\` folder. Open `coverage-report.html` in it.
+`SkipCertificateCheck` accepts the self-signed certificates LogRhythm and Echo normally use. Each run writes to a new `EchoCoverage_<date>_<time>\` folder. Open `coverage-report.html` in it.
 
 ---
 
@@ -140,38 +145,87 @@ Before the `.llx` is written, consistently replaces IP addresses, e-mail address
 
 ### H. Echo only reachable on its own server
 
-Echo's API is often bound to `localhost` on purpose, so it can't be reached from the Platform Manager. Two ways round it:
-
-**1. Run everything on the Echo server**, if it can reach the PM's API gateway (8501) and SQL (1433). Check first, from the Echo server:
+Echo's API is often bound to `localhost` on purpose. Then it can't be reached from the Platform Manager, even though a browser on the Echo server opens it. To confirm, run this from the PM:
 
 ```powershell
-Test-NetConnection <PM> -Port 8501
-Test-NetConnection <SQL server> -Port 1433
+Test-NetConnection <echo-server> -Port 33333      # False = not reachable from here
 ```
 
-Then use the normal commands with `$c` pointing the other way:
+There are two ways round it. First check which one you can use, **from the Echo server**:
 
 ```powershell
-$c = @{ SqlServer = '<SQL server>'; LrApiBaseUrl = 'https://<PM>:8501'
-        EchoBaseUrl = 'https://127.0.0.1:33333'; SkipCertificateCheck = $true }
+Test-NetConnection <PM> -Port 8501                # LogRhythm API gateway
+Test-NetConnection <SQL server> -Port 1433        # EMDB (usually the PM)
 ```
 
-**2. Split the run**, when the Echo server can't reach the PM. Nothing crosses between the servers except a folder you copy.
+#### H1. Both True: run everything on the Echo server
 
-On the **PM**, fetch the logs and build the `.llx` files, then stop:
+1. Copy the `EchoSyncTool` folder to the Echo server, e.g. `C:\temp\EchoSyncTool`.
+2. On the Echo server, open Windows PowerShell in that folder and set up, with `$c` pointing at the PM and at the local Echo:
 
-```powershell
-.\Build-EchoCoverage.ps1 @c -StopAfter Llx            # add -RuleFilter etc. as usual
-```
+   ```powershell
+   cd C:\temp\EchoSyncTool
+   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+   Get-ChildItem -Recurse | Unblock-File
+   $env:LR_API_TOKEN = Read-Host 'LogRhythm API token'
+   $c = @{ SqlServer = '<PM or SQL server>'; LrApiBaseUrl = 'https://<PM>:8501'
+           EchoBaseUrl = 'https://127.0.0.1:33333'; SkipCertificateCheck = $true }
+   $c.SqlCredential = Get-Credential               # if SQL needs a SQL login
+   ```
 
-Copy the new `EchoCoverage_<date>_<time>` folder, and this tool's folder, to the **Echo server**. There, create the use cases. No LogRhythm API, SQL or token is needed for this half:
+3. Then run the scenarios as normal. A first time through looks like this:
 
-```powershell
-.\Build-EchoCoverage.ps1 -RunFolder .\EchoCoverage_20261208_100000 -Resume `
-    -EchoBaseUrl https://127.0.0.1:33333 -SkipCertificateCheck
-```
+   ```powershell
+   .\Build-EchoCoverage.ps1 @c -StopAfter Alarms                # D: which rules fired
+   .\Build-EchoCoverage.ps1 @c -RuleFilter '<RuleID>' -DryRun   # E: one rule, nothing created
+   .\Build-EchoCoverage.ps1 @c -RuleFilter '<RuleID>'           # B: create it, then check it in Echo
+   .\Build-EchoCoverage.ps1 @c                                  # A: everything that fired
+   ```
 
-Add `-EchoCredential (Get-Credential)` if Echo needs a login. The report in the copied folder is updated with the result. The run folder holds the customer's real logs, so delete the copies when you're done.
+   To list the rules that fired after the first command, so you can pick one:
+
+   ```powershell
+   $f = Get-ChildItem -Directory EchoCoverage_* | Sort-Object Name | Select-Object -Last 1
+   (Get-Content "$f\state.json" -Raw | ConvertFrom-Json).Rules | Where-Object AlarmCount |
+       Sort-Object AlarmCount -Descending | Select-Object RuleID, Name, AlarmCount
+   ```
+
+#### H2. The Echo server can't reach the PM: split the run
+
+Fetch on the PM, then finish on the Echo server. Nothing crosses between the servers except a folder you copy. This needs version 1.0.3 or later on the Echo server.
+
+1. On the **PM**, as normal: fetch the logs and build the `.llx` files, then stop.
+
+   ```powershell
+   .\Build-EchoCoverage.ps1 @c -RuleFilter '<RuleID>' -StopAfter Llx     # or without -RuleFilter for everything
+   ```
+
+   The summary should say **prepared**, not *no drilldown data*.
+
+2. Copy to the **Echo server**, keeping the folder names. These are the minimum; copying both folders whole also works:
+
+   ```
+   EchoSyncTool\Build-EchoCoverage.ps1
+   EchoSyncTool\LLX-Tool.ps1
+   EchoSyncTool\EchoCoverage_<date>_<time>\state.json
+   EchoSyncTool\EchoCoverage_<date>_<time>\drilldown\*.logs.json
+   EchoSyncTool\EchoCoverage_<date>_<time>\llx\*.llx
+   ```
+
+3. On the **Echo server**, create the use cases. No LogRhythm API, SQL or token is needed for this half:
+
+   ```powershell
+   cd C:\temp\EchoSyncTool
+   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+   Get-ChildItem -Recurse | Unblock-File
+   $run = 'C:\temp\EchoSyncTool\EchoCoverage_<date>_<time>'
+   .\Build-EchoCoverage.ps1 -RunFolder $run -Resume -EchoBaseUrl https://127.0.0.1:33333 -SkipCertificateCheck -DryRun   # check first
+   .\Build-EchoCoverage.ps1 -RunFolder $run -Resume -EchoBaseUrl https://127.0.0.1:33333 -SkipCertificateCheck
+   ```
+
+   Add `-EchoCredential (Get-Credential)` if Echo needs a login. The report in `$run` is updated with the result.
+
+The run folders hold the customer's real logs, so delete them from both servers when you're done.
 
 ### Other situations
 
@@ -179,10 +233,24 @@ Add `-EchoCredential (Get-Credential)` if Echo needs a login. The report in the 
 |---|---|
 | SQL needs a **SQL login** (not your Windows account) | Add `-SqlCredential (Get-Credential)` and enter the SQL login |
 | SQL needs a **different Windows/domain account** | Start PowerShell as that account, then run as normal (no `-SqlCredential`): `runas /user:DOMAIN\user powershell.exe` |
-| No EMDB access | Remove `SqlServer` from `$c` and add `-RulesCsv rules.csv` with `AIERuleID,Name` columns ([example](Examples/rules-example.csv)) |
+| No EMDB access | Remove `SqlServer` from `$c` and add `-RulesCsv rules.csv` with `AIERuleID,Name` columns, plus an optional `CommonEventName` column ([example](Examples/rules-example.csv)) |
 | Rules renamed since they fired | `-RenameMapCsv` with `OldName,NewName` columns ([example](Examples/rename-map-example.csv)) |
 | Tell generated use cases apart in Echo | `-TitlePrefix 'Coverage: '` |
 | Rebuild only the report from an earlier run | `-Mode Report -RunFolder <folder>` |
+
+### Troubleshooting
+
+| What you see | Likely cause | What to do |
+|---|---|---|
+| `...cannot be loaded. The file ... is not digitally signed` | Execution policy | `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force`, in the same window |
+| Fewer rules "fired" than you expect | Alarms are matched by name. A rule's alarms may be named after its **Common Event** (when that isn't synced with the rule name), or after an **old rule name** | Common Event names are matched automatically from 1.0.4: the log says *"N rule(s) have a Common Event name that differs…"*. For renamed rules, use `-RenameMapCsv`. To compare names yourself, see `alarms.json` in the run folder |
+| A rule you can see firing shows *didn't fire* | It may log **AIE events without raising alarms** (visible in searches, not in the Alarms list). The tool works only from alarms | Check the Alarms list. Turn on the rule's alarm and Auto Drilldown if you want it covered |
+| *Fired, but no drilldown data* | Auto Drilldown is off for that rule, or the drilldown cache has expired | Turn on Auto Drilldown; new alarms will have logs |
+| *Couldn't find how AIE rules link to Common Events in this EMDB* | Unrecognised EMDB layout | Matching falls back to rule names. The message lists the columns; report them so the query can be adjusted |
+| Echo calls fail with HTTP 0, *Unable to connect* | Wrong Echo address, or Echo bound to `localhost` on another server | `Test-NetConnection <echo-host> -Port 33333`; see [H](#h-echo-only-reachable-on-its-own-server) |
+| Echo HTTP 401 / 403 | Echo's API needs a login | `$c.EchoCredential = Get-Credential` |
+| *-SqlCredential takes a SQL login, not a Windows account* | A domain account was given | Start PowerShell as that account (`runas`) and leave `-SqlCredential` out |
+| Browser shows *Your connection isn't private* for Echo | Echo's self-signed certificate | Normal. The script accepts it with `SkipCertificateCheck` |
 
 Full instructions, every option and troubleshooting: **[docs/Build-EchoCoverage.md](docs/Build-EchoCoverage.md)**
 
@@ -193,7 +261,7 @@ Full instructions, every option and troubleshooting: **[docs/Build-EchoCoverage.
 | | |
 |---|---|
 | **LogRhythm API token** | Issued by a Global Administrator from a third-party application in the Client Console |
-| **Network access** | LogRhythm API gateway (usually port `8501`) and Echo (default port `33333`). Running on the Platform Manager / Echo host works well. |
+| **Network access** | From wherever you run it: the LogRhythm API gateway (usually port `8501`), SQL (`1433`) and Echo (default port `33333`). If Echo only listens on its own server, run it there or split the run ([H](#h-echo-only-reachable-on-its-own-server)). |
 | **EMDB read access** | To list the enabled AIE rules, or supply them as a CSV |
 | **Auto Drilldown** | Enabled on the AIE rules you want covered. Only those alarms keep their triggering logs. |
 
