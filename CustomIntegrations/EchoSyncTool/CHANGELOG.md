@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.3
+
+### Build-EchoCoverage.ps1 1.0.3
+- Split runs for an Echo API that only listens on its own server: build with `-StopAfter Llx` on the PM, copy the run folder, then finish with `-Resume` on the Echo server. The second half needs only `-EchoBaseUrl`: no LogRhythm API, SQL or token. The `.llx` files are found in the copied folder.
+- `-SqlCredential` given a Windows account (`DOMAIN\user` or `user@domain`) now stops with a message to use `runas` instead of failing with "Login failed".
+
+### Tests
+- New end-to-end test for the split run. 13/13 pass on Windows PowerShell 5.1.
+
 ## 1.0.2
 
 ### Build-EchoCoverage.ps1 1.0.2

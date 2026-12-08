@@ -159,6 +159,21 @@ Test-Case 'Rename map links alarms under an old name' {
     Assert (@($st.Rules)[0].AlarmCount -eq 1) 'old-name alarm not counted'
 }
 
+Test-Case 'Split run: build on the PM, copy the folder, finish on the Echo server' {
+    $a = Join-Path $work 'split-pm'
+    & $S -RunFolder $a @common -RuleFilter '1002' -StopAfter Llx 6>$null | Out-Null
+    Assert ((Get-Report $a)['1002'].Status -eq 'LlxBuilt') 'PM half did not build the LLX'
+    $b = Join-Path $work 'copied\to\echo\server'
+    New-Item -ItemType Directory (Split-Path $b) -Force | Out-Null
+    Move-Item $a $b
+    # Echo half: no LogRhythm API, no SQL, no rules list
+    & $S -RunFolder $b -Resume -EchoBaseUrl $EchoBaseUrl -SkipCertificateCheck -LlxToolPath $Llx -EchoCredential $cred -TitlePrefix 'Split: ' 6>$null | Out-Null
+    $r = (Get-Report $b)['1002']
+    Assert ($r.Status -eq 'Created') "Echo half: expected Created got $($r.Status): $($r.Detail)"
+    Assert ($r.Notes -match 'Echo unpacked the LLX') 'Echo half did not find the moved LLX'
+    Assert (@((Get-MockState).usecases | Where-Object { $_.title -eq 'Split: AIE: Malware Then Outbound' }).Count -eq 1) 'use case not in Echo'
+}
+
 Test-Case 'Report mode rebuilds the report' {
     $f = Join-Path $work 'real'
     Remove-Item (Join-Path $f 'coverage-report.html')

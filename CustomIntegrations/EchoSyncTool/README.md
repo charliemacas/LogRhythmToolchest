@@ -66,6 +66,7 @@ Each run writes to a new `EchoCoverage_<date>_<time>\` folder. Open `coverage-re
 | [E. **Preview** everything first, or produce `.llx` files to import by hand](#e-preview-nothing-created-in-echo) | `-DryRun` | No |
 | [F. Make use cases that are **safe to share or demo**](#f-anonymised-use-cases) | `-Anonymise` | Yes |
 | [G. **Top up** Echo later, or **continue** an interrupted run](#g-top-up-or-continue) | Run again, or `-Resume` | Yes |
+| [H. Echo is **on another server and only reachable locally**](#h-echo-only-reachable-on-its-own-server) | Run on the Echo server, or split the run | Yes |
 
 On a new system, do **D**, then **E** on a couple of rules, before **A**.
 
@@ -136,6 +137,41 @@ Before the `.llx` is written, consistently replaces IP addresses, e-mail address
 ```powershell
 .\Build-EchoCoverage.ps1 @c -RunFolder .\EchoCoverage_20261201_090000 -Resume
 ```
+
+### H. Echo only reachable on its own server
+
+Echo's API is often bound to `localhost` on purpose, so it can't be reached from the Platform Manager. Two ways round it:
+
+**1. Run everything on the Echo server**, if it can reach the PM's API gateway (8501) and SQL (1433). Check first, from the Echo server:
+
+```powershell
+Test-NetConnection <PM> -Port 8501
+Test-NetConnection <SQL server> -Port 1433
+```
+
+Then use the normal commands with `$c` pointing the other way:
+
+```powershell
+$c = @{ SqlServer = '<SQL server>'; LrApiBaseUrl = 'https://<PM>:8501'
+        EchoBaseUrl = 'https://127.0.0.1:33333'; SkipCertificateCheck = $true }
+```
+
+**2. Split the run**, when the Echo server can't reach the PM. Nothing crosses between the servers except a folder you copy.
+
+On the **PM**, fetch the logs and build the `.llx` files, then stop:
+
+```powershell
+.\Build-EchoCoverage.ps1 @c -StopAfter Llx            # add -RuleFilter etc. as usual
+```
+
+Copy the new `EchoCoverage_<date>_<time>` folder, and this tool's folder, to the **Echo server**. There, create the use cases. No LogRhythm API, SQL or token is needed for this half:
+
+```powershell
+.\Build-EchoCoverage.ps1 -RunFolder .\EchoCoverage_20261208_100000 -Resume `
+    -EchoBaseUrl https://127.0.0.1:33333 -SkipCertificateCheck
+```
+
+Add `-EchoCredential (Get-Credential)` if Echo needs a login. The report in the copied folder is updated with the result. The run folder holds the customer's real logs, so delete the copies when you're done.
 
 ### Other situations
 

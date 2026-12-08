@@ -159,7 +159,7 @@
 
 .NOTES
     Name    : Build-EchoCoverage.ps1
-    Version : 1.0.2 (formats confirmed in a live lab: LogRhythm 7.x drilldown API, Echo REST API)
+    Version : 1.0.3 (formats confirmed in a live lab: LogRhythm 7.x drilldown API, Echo REST API)
 #>
 #Requires -Version 5.1
 [CmdletBinding()]
@@ -220,7 +220,7 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.0.2'
+$ScriptVersion = '1.0.3'
 $StageOrder = @('Rules', 'Alarms', 'Drilldown', 'Llx', 'Echo')
 
 # =====================================================================================
@@ -957,6 +957,11 @@ function Publish-RuleToEcho($Rule, $Logs, [hashtable]$Existing) {
     }
 
     $sendLogs = $Logs
+    # The run folder may have been copied to another machine (e.g. built on the PM, finished on the Echo server)
+    if ($Rule.LlxFile -and -not (Test-Path -LiteralPath $Rule.LlxFile)) {
+        $moved = Join-Path (Join-Path $RunFolder 'llx') (Split-Path -Leaf $Rule.LlxFile)
+        if (Test-Path -LiteralPath $moved) { $Rule.LlxFile = $moved }
+    }
     if ($EchoImportMode -eq 'Unpack' -and -not $DryRun) {
         $u = Invoke-EchoUnpack $Rule.LlxFile
         if ($u.Ok -and $u.Logs.Count -eq @($Logs).Count) {
@@ -1303,7 +1308,9 @@ if ($SqlCredential -and $SqlCredential.UserName -match '[\\@]') {
 
 if ($Mode -eq 'Run') {
     if (-not (Test-Path -LiteralPath $LlxToolPath)) { throw "LLX-Tool.ps1 not found at $LlxToolPath (use -LlxToolPath)." }
-    if (-not $LrApiBaseUrl -and (Test-StageAllowed 'Alarms')) { throw '-LrApiBaseUrl is required (e.g. https://platformmanager:8501).' }
+    # Not needed when resuming a run whose LogRhythm stages are all done (e.g. finishing on the Echo server)
+    $lrStillNeeded = -not $script:State -or @($script:State.Rules | Where-Object { -not $_.Done.Alarms -or ($_.AlarmCount -gt 0 -and -not $_.Done.Drilldown) }).Count
+    if (-not $LrApiBaseUrl -and $lrStillNeeded -and (Test-StageAllowed 'Alarms')) { throw '-LrApiBaseUrl is required (e.g. https://platformmanager:8501).' }
     if ($TemplateLlx -and -not (Test-Path -LiteralPath $TemplateLlx)) { throw "Template not found: $TemplateLlx" }
 }
 
