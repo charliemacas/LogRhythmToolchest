@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 - Unreleased
+## 1.1.0 - 2026-12-08
 
 - **SOC performance:** the Word briefing now opens with SOC performance for the last 7 days (`-SocDays`): MTTD, MTTR, alarms per day, cases and logs processed, each compared with the 7 days before. It also has daily activity, alarms by priority, actions per analyst and the slowest first responses. The figures use the definitions of the LogRhythm Grafana alarming dashboard. `-NoSoc` leaves the section out, and `-NoAnalystTable` leaves out the analyst names.
 - **Word briefing order:** SOC performance comes first, then MITRE ATT&CK coverage. Detection health and log sources move down, after the validation plan.
