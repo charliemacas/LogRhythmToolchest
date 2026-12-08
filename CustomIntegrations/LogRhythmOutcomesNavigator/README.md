@@ -72,7 +72,123 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 The reports are written to `output\<deployment>\<date and time>\` next to the script. That folder holds just the two files people read: the HTML report and the Word briefing. The HTML file is self-contained, so you can copy it to any computer and open it in a browser. Everything else (CSV files, the ATT&CK Navigator layer, `snapshot.json` for the **Changes** tab, `sql_schema.txt` and any `-SaveRaw` files) goes in a `data` subfolder. Leave `data` in place if you want the next run to show changes.
 
+More ways to run it, including emailing the reports to several people, are in [Examples](#examples).
+
 When you run the script by hand, File Explorer opens at the run folder when it finishes. It doesn't open for scheduled, non-interactive or emailed runs, and `-NoOpen` turns it off.
+
+---
+
+## Examples
+
+Run these in PowerShell in the script's folder, after `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`. A backtick (`` ` ``) at the end of a line carries the command on to the next line, or you can type the whole command on one line.
+
+### Run as yourself
+
+The simplest run. It signs in to SQL as the Windows account you're logged in with, so there's no password prompt. `-NoSurface` skips log source health, so no API token is needed either:
+
+```powershell
+.\LogRhythmOutcomesNavigator.ps1 -NoSurface
+```
+
+Your account needs read access to the LogRhythm databases (see [What you need](#what-you-need)). Without `-Deployment`, the reports are named after this computer. To name them after the customer, and rank threats for their sector:
+
+```powershell
+.\LogRhythmOutcomesNavigator.ps1 -NoSurface -Deployment "Contoso" -Sector "Financial services"
+```
+
+To include log source health, leave out `-NoSurface`. The script then asks for the API token. `-SkipCertificateCheck` accepts the Platform Manager's self-signed certificate:
+
+```powershell
+.\LogRhythmOutcomesNavigator.ps1 -SkipCertificateCheck -Deployment "Contoso" -Sector "Financial services"
+```
+
+### Sign in as someone else
+
+```powershell
+# A SQL login: you're asked for its password
+.\LogRhythmOutcomesNavigator.ps1 -SqlUser sa -NoSurface -Deployment "Contoso"
+
+# A different Windows or domain account: open PowerShell as that account,
+# then run the script in the new window without -SqlUser
+runas /user:CONTOSO\svc-lrreports powershell
+```
+
+### Databases or API on another server
+
+The script looks for SQL Server and the Admin API on the computer it runs on. If they're elsewhere, name the server, and the instance if it has one:
+
+```powershell
+.\LogRhythmOutcomesNavigator.ps1 -SqlServer LRSQL01 -NoSurface -Deployment "Contoso"
+
+.\LogRhythmOutcomesNavigator.ps1 -SqlServer "LRSQL01\LOGRHYTHM" -PMHost lrpm01 -SkipCertificateCheck -Deployment "Contoso"
+```
+
+### Email the reports
+
+**Preview the email first.** With `-MailPickupFolder`, the email is saved as an `.eml` file instead of being sent, so no SMTP server is needed. Open the file in Outlook to see exactly what the recipients will get:
+
+```powershell
+.\LogRhythmOutcomesNavigator.ps1 -NoSurface -Deployment "Contoso" `
+    -MailFrom siem@contoso.com -MailTo soc@contoso.com -MailPickupFolder C:\Temp\mail
+```
+
+**Send it through an internal mail relay** that needs no login. Port 25 is the default:
+
+```powershell
+.\LogRhythmOutcomesNavigator.ps1 -NoSurface -Deployment "Contoso" `
+    -SmtpServer smtp.contoso.com -MailFrom siem@contoso.com -MailTo soc@contoso.com
+```
+
+The relay must allow this server to send through it. Ask the mail team to add it, and check whether the relay delivers to outside addresses if any recipients are external.
+
+**Send it through an SMTP server that needs a login.** Save the login once, as the account that will run the script, then use port 587 with `-SmtpUseSsl` (STARTTLS):
+
+```powershell
+.\LogRhythmOutcomesNavigator.ps1 -SaveSmtpCredential -SmtpCredentialFile "C:\LogRhythm\Scripts\Outcomes Navigator\smtp.cred"
+
+.\LogRhythmOutcomesNavigator.ps1 -NoSurface -Deployment "Contoso" `
+    -SmtpServer smtp.contoso.com -SmtpPort 587 -SmtpUseSsl `
+    -SmtpCredentialFile "C:\LogRhythm\Scripts\Outcomes Navigator\smtp.cred" `
+    -MailFrom siem@contoso.com -MailTo soc@contoso.com
+```
+
+**Send it to several people.** Put the addresses in one pair of quotes, separated by commas or semicolons. `-MailCc` works the same way:
+
+```powershell
+.\LogRhythmOutcomesNavigator.ps1 -NoSurface -Deployment "Contoso" `
+    -SmtpServer smtp.contoso.com -MailFrom siem@contoso.com `
+    -MailTo "soc@contoso.com,secops@contoso.com" -MailCc "ciso@contoso.com;it.manager@contoso.com"
+```
+
+Use that quoted form in scheduled tasks. When typing by hand you can also give a PowerShell list: `-MailTo "soc@contoso.com", "secops@contoso.com"`.
+
+**The full weekly email**, with the company logo, your own subject line, and no analyst names in the Word briefing because it goes beyond the SOC:
+
+```powershell
+.\LogRhythmOutcomesNavigator.ps1 -NoSurface -Deployment "Contoso" -Sector "Financial services" `
+    -SmtpServer smtp.contoso.com -MailFrom siem@contoso.com `
+    -MailTo "soc@contoso.com,secops@contoso.com" -MailCc "ciso@contoso.com" `
+    -LogoFile "C:\LogRhythm\Scripts\Outcomes Navigator\logo.png" `
+    -MailSubject "Contoso SOC Report - %%REPORT_PERIOD%%" -NoAnalystTable
+```
+
+The subject can use any of the tokens listed under [Email the reports](#email-the-reports). To run it every week without anyone logged in, see [Run it as a scheduled task](#run-it-as-a-scheduled-task).
+
+### Other useful options
+
+```powershell
+# Write the reports to another folder, and don't open File Explorer at the end
+.\LogRhythmOutcomesNavigator.ps1 -NoSurface -Deployment "Contoso" -OutputRoot D:\Reports\OutcomesNavigator -NoOpen
+
+# SOC performance for the last 30 days instead of 7
+.\LogRhythmOutcomesNavigator.ps1 -NoSurface -Deployment "Contoso" -SocDays 30
+
+# MITRE ATT&CK coverage only, with no SOC performance section
+.\LogRhythmOutcomesNavigator.ps1 -NoSurface -Deployment "Contoso" -NoSoc
+
+# List the sectors -Sector accepts
+.\LogRhythmOutcomesNavigator.ps1 -ListSectors
+```
 
 ---
 
