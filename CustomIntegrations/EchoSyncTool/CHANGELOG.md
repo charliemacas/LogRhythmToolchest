@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.4
+
+### Build-EchoCoverage.ps1 1.0.4
+- Alarms are also matched on each AIE rule's Common Event name. When a rule's Common Event isn't synced with the rule name, its alarms are named after the Common Event, so those rules were reported as not having fired. The EMDB query now reads the Common Event name too (read-only; nothing in LogRhythm is changed). A rules CSV can supply it in an optional `CommonEventName` column. `-RuleFilter` also matches Common Event names.
+
+### Tests
+- New end-to-end test for an unsynced Common Event name. 14/14 pass on Windows PowerShell 5.1.
+
 ## 1.0.3
 
 ### Build-EchoCoverage.ps1 1.0.3

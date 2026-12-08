@@ -159,7 +159,7 @@
 
 .NOTES
     Name    : Build-EchoCoverage.ps1
-    Version : 1.0.3 (formats confirmed in a live lab: LogRhythm 7.x drilldown API, Echo REST API)
+    Version : 1.0.4 (formats confirmed in a live lab: LogRhythm 7.x drilldown API, Echo REST API)
 #>
 #Requires -Version 5.1
 [CmdletBinding()]
@@ -220,7 +220,7 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.0.3'
+$ScriptVersion = '1.0.4'
 $StageOrder = @('Rules', 'Alarms', 'Drilldown', 'Llx', 'Echo')
 
 # =====================================================================================
@@ -317,9 +317,9 @@ function Test-StageAllowed([string]$Stage) {
 # State: one record per rule, saved after every change so -Resume can pick up
 function Save-State { Save-Json $script:State $StateFile }
 
-function New-RuleRecord($Id, $Name) {
+function New-RuleRecord($Id, $Name, $CommonEventName) {
     [pscustomobject]@{
-        RuleID = [string]$Id; Name = [string]$Name
+        RuleID = [string]$Id; Name = [string]$Name; CommonEventName = [string]$CommonEventName
         Status = 'Pending'; Detail = ''
         AlarmCount = 0; AlarmName = $null; AlarmIDs = @(); AlarmCandidates = @(); AlarmUsed = $null; AlarmDate = $null
         RuleBlocks = 0; Logs = 0; LogSourceTypes = ''; AieCount = $null; DxCount = $null
@@ -506,7 +506,22 @@ function Get-DefaultRulesQuery {
         if ($engCols -contains 'RecordStatus') { $e += ' AND e.RecordStatus = 1' }
         $where.Add($e + ')')
     }
-    $q = 'SELECT r.AIERuleID, r.Name FROM dbo.AIERule r'
+    # Alarms are named after the rule's Common Event. When "sync with rule name" is off, that name differs
+    # from the rule name, so read it too (the link between the two tables is found from the columns present).
+    $sel = 'SELECT r.AIERuleID, r.Name'; $from = ' FROM dbo.AIERule r'
+    $ceCols = Get-EmdbColumns 'CommonEvent'
+    if ($ceCols -contains 'CommonEventID' -and $ceCols -contains 'Name') {
+        if ($ruleCols -contains 'CommonEventID') {
+            $sel += ', ce.Name AS CommonEventName'; $from += ' LEFT JOIN dbo.CommonEvent ce ON ce.CommonEventID = r.CommonEventID'
+        }
+        elseif ($ceCols -contains 'AIERuleID') {
+            $sel += ', (SELECT TOP 1 ce.Name FROM dbo.CommonEvent ce WHERE ce.AIERuleID = r.AIERuleID) AS CommonEventName'
+        }
+    }
+    if ($sel -notmatch 'CommonEventName') {
+        Write-Log "Couldn't find how AIE rules link to Common Events in this EMDB: alarms are matched on rule names only. Columns: AIERule [$($ruleCols -join ', ')]; CommonEvent [$($ceCols -join ', ')]" 'WARN'
+    }
+    $q = $sel + $from
     if ($where.Count) { $q += ' WHERE ' + ($where -join ' AND ') }
     return $q + ' ORDER BY r.Name'
 }
@@ -518,7 +533,8 @@ function Get-EnabledRules {
         foreach ($r in @(Import-Csv -LiteralPath $RulesCsv)) {
             $id = Get-Prop $r @('AIERuleID', 'RuleID', 'ID', 'Id')
             $name = Get-Prop $r @('Name', 'RuleName', 'AIERuleName')
-            if ($name) { $rows += [pscustomobject]@{ RuleID = [string]$id; Name = ([string]$name).Trim() } }
+            $ce = [string](Get-Prop $r @('CommonEventName', 'CommonEvent'))
+            if ($name) { $rows += [pscustomobject]@{ RuleID = [string]$id; Name = ([string]$name).Trim(); CommonEventName = $ce.Trim() } }
         }
     }
     elseif ($SqlServer) {
@@ -529,15 +545,18 @@ function Get-EnabledRules {
         foreach ($r in $dt.Rows) {
             $id = if ($dt.Columns.Contains('AIERuleID')) { $r['AIERuleID'] } else { $r[0] }
             $name = if ($dt.Columns.Contains('Name')) { $r['Name'] } else { $r[1] }
-            $rows += [pscustomobject]@{ RuleID = [string]$id; Name = ([string]$name).Trim() }
+            $ce = if ($dt.Columns.Contains('CommonEventName')) { [string]$r['CommonEventName'] } else { '' }
+            $rows += [pscustomobject]@{ RuleID = [string]$id; Name = ([string]$name).Trim(); CommonEventName = $ce.Trim() }
         }
     }
     else { throw 'Give -SqlServer (EMDB) or -RulesCsv to list the AIE rules.' }
+    $unsynced = @($rows | Where-Object { $_.CommonEventName -and (Get-NameKey $_.CommonEventName) -ne (Get-NameKey $_.Name) }).Count
+    if ($unsynced) { Write-Log "$unsynced rule(s) have a Common Event name that differs from the rule name; their alarms are matched on either" }
 
     if ($RuleFilter) {
         $rows = @($rows | Where-Object {
                 $r = $_
-                @($RuleFilter | Where-Object { $r.Name -like $_ -or $r.RuleID -like $_ }).Count -gt 0
+                @($RuleFilter | Where-Object { $r.Name -like $_ -or $r.RuleID -like $_ -or ($r.CommonEventName -and $r.CommonEventName -like $_) }).Count -gt 0
             })
     }
     return , $rows
@@ -1321,7 +1340,7 @@ if (-not $script:State) {
     if (-not $rules.Count) { throw 'No enabled AIE rules found (check the query / -RuleFilter).' }
     $script:State = [pscustomobject]@{
         Version = $ScriptVersion; Created = (Get-Date).ToString('o'); LookbackDays = $LookbackDays
-        Anonymised = [bool]$Anonymise; Rules = @($rules | ForEach-Object { New-RuleRecord $_.RuleID $_.Name })
+        Anonymised = [bool]$Anonymise; Rules = @($rules | ForEach-Object { New-RuleRecord $_.RuleID $_.Name $_.CommonEventName })
     }
     Save-State
     Write-Log "$($rules.Count) enabled rule(s)" 'OK'
@@ -1379,6 +1398,14 @@ if ($needAlarms.Count) {
                 if ($cand.Count) { $group = $cand; Add-Note $rule "matched alarms named '$($cand[0].RuleName)' (ignoring an 'AIE:' prefix)" }
             }
         }
+        if (-not $group -and $rule.PSObject.Properties['CommonEventName'] -and $rule.CommonEventName) {
+            # Common Event not synced with the rule name: its alarms carry the Common Event's name
+            $ck = Get-NameKey $rule.CommonEventName
+            if ($ck -ne (Get-NameKey $rule.Name) -and $byName.ContainsKey($ck)) {
+                $cand = @($byName[$ck] | Where-Object { -not $exactNames.ContainsKey($_.RuleName.Trim().ToLowerInvariant()) })
+                if ($cand.Count) { $group = $cand; Add-Note $rule "matched alarms by the rule's Common Event name '$($rule.CommonEventName)' (not synced with the rule name)" }
+            }
+        }
         if ($group) {
             # Alarms flagged alarmDataCached=Y first (they carry drilldown data), then newest first
             $list = @($group | Sort-Object @{ Expression = { if ($_.Cached -eq 'N') { 1 } else { 0 } } }, @{ Expression = { if ($_.Date) { $_.Date } else { [DateTime]::MinValue } }; Descending = $true })
@@ -1398,7 +1425,7 @@ if ($needAlarms.Count) {
     $with = @($script:State.Rules | Where-Object { $_.AlarmCount -gt 0 }).Count
     Write-Log "$($alarms.Count) alarm(s) fetched; $with of $($script:State.Rules.Count) rule(s) have alarms" 'OK'
     $allOld = @($oldNamesFor.Values | ForEach-Object { $_ } | ForEach-Object { Get-NameKey $_ })
-    $unmatched = @($byName.Keys | Where-Object { $k = $_; ($allOld -notcontains $k) -and -not @($script:State.Rules | Where-Object { (Get-NameKey $_.Name) -eq $k }).Count })
+    $unmatched = @($byName.Keys | Where-Object { $k = $_; ($allOld -notcontains $k) -and -not @($script:State.Rules | Where-Object { (Get-NameKey $_.Name) -eq $k -or ($_.PSObject.Properties['CommonEventName'] -and $_.CommonEventName -and (Get-NameKey $_.CommonEventName) -eq $k) }).Count })
     if ($unmatched.Count) { Write-Log "$($unmatched.Count) alarm name(s) don't match an enabled AIE rule (other alarm rules, or renamed AIE rules); see alarms.json" }
 }
 

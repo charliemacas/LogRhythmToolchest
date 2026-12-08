@@ -159,6 +159,21 @@ Test-Case 'Rename map links alarms under an old name' {
     Assert (@($st.Rules)[0].AlarmCount -eq 1) 'old-name alarm not counted'
 }
 
+Test-Case 'Common Event name not synced with the rule name: alarms still matched' {
+    $without = Join-Path $work 'ce-without'; $with = Join-Path $work 'ce-with'
+    "AIERuleID,Name`n1014,FTXD - Rule Name In The EMDB" | Set-Content (Join-Path $work 'rules-ce-no.csv')
+    "AIERuleID,Name,CommonEventName`n1014,FTXD - Rule Name In The EMDB,CE Name Not Synced" | Set-Content (Join-Path $work 'rules-ce.csv')
+    $v = $common.Clone(); $v.RulesCsv = (Join-Path $work 'rules-ce-no.csv')
+    & $S -RunFolder $without @v -StopAfter Alarms 6>$null | Out-Null
+    Assert ((Get-Report $without)['1014'].Status -eq 'NoAlarms') 'baseline: rule name alone should not match'
+    $v.RulesCsv = (Join-Path $work 'rules-ce.csv')
+    & $S -RunFolder $with @v -EchoCredential $cred -DryRun 6>$null | Out-Null
+    $r = (Get-Report $with)['1014']
+    Assert ($r.Status -eq 'DryRun') "expected DryRun got $($r.Status): $($r.Detail)"
+    Assert ($r.Notes -match "Common Event name 'CE Name Not Synced'") 'no note about the Common Event match'
+    Assert ($r.Notes -notmatch 'belongs to AIERuleID') 'drilldown rule ID check rejected the alarm'
+}
+
 Test-Case 'Split run: build on the PM, copy the folder, finish on the Echo server' {
     $a = Join-Path $work 'split-pm'
     & $S -RunFolder $a @common -RuleFilter '1002' -StopAfter Llx 6>$null | Out-Null

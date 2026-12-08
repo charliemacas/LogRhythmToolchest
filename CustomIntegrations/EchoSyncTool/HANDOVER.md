@@ -28,10 +28,10 @@
 
 | Item | State |
 |---|---|
-| Version | Build-EchoCoverage 1.0.3, LLX-Tool 1.1.1, Lab scripts (single-alarm quick-start) |
+| Version | Build-EchoCoverage 1.0.4, LLX-Tool 1.1.1, Lab scripts (single-alarm quick-start) |
 | Runtime | Windows PowerShell 5.1 (lab-verified for the Lab scripts and LLX-Tool) and PowerShell 7. Both test suites pass on 5.1 and 7 |
 | Live lab proof | Alarm → drilldown REST → LLX → Echo unpack → use case created via API (titled with alarm name) → replay → logs landed and parsed with the same MPE rule/metadata as the originals |
-| Tests | 13/13 end-to-end (mock), 19/19 LLX-Tool |
+| Tests | 14/14 end-to-end (mock), 19/19 LLX-Tool |
 | Not yet proven live | The full multi-rule pipeline run on a customer system; EMDB "enabled rules" default query (use `-RulesQuery`/`-RulesCsv` if counts differ); Echo instances that require a login |
 | Dependencies | `LLX-Tool.ps1` 1.1.0+ (JSON input). `System.Data.SqlClient`. |
 

@@ -115,6 +115,8 @@ add_alarm("AIE: Log Variety Rule", 33, [(_var, len(_var), len(_var))], rule_id=1
 _big = [ddlog(win_event(4624, "user%03d" % i, "DC02.corp.example", "198.51.100.%d" % (i % 250), iso(t0)) + "<!-- " + "p" * 4500 + " -->",
               1000301, "MS Windows Event Logging XML - Security", 22, "DC02 XML Security", t0 + dt.timedelta(seconds=i)) for i in range(400)]
 add_alarm("AIE: Large Drilldown Rule", 34, [(_big, 400, 400)], rule_id=1013)
+# Common Event not synced with the rule name: the alarm carries the Common Event's name (rule 1014, own test)
+add_alarm("AIE: CE Name Not Synced", 37, [([ddlog("<14>Dec  8 10:00:00 fw01 unsynced common event test", 1000222, "Syslog - Generic Firewall", 34, "Edge FW", t0)], 1, 1)], rule_id=1014)
 # Echo rejects these logs
 add_alarm("AIE: Echo Reject Rule", 55, [([ddlog("<14>Nov 26 FAIL_ADDLOGS marker", 1000222, "Syslog - Generic Firewall", 34, "Edge FW", t0)], 1, 1)], rule_id=1005)
 # Not an AIE rule we list
