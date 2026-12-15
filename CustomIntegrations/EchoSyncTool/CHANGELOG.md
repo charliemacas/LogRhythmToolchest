@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.5
+
+### Build-EchoCoverage.ps1 1.0.5 and Lab/New-EchoUseCaseFromLab.ps1
+- Logs are added to Echo with no `timestamp`. Echo (confirmed on 2.0.3.26) ignores `customtime` and ticks *Custom Log Message Date* whenever a timestamp is stored, so every replay carried the use case's build time. The first replay looked fine, and later ones landed in the past and didn't show in recent searches. Use cases built with 1.0.4 or earlier have the box ticked on every log: rebuild them (delete them in Echo, then run again) or untick the box per log.
+
+### Tests
+- The end-to-end test now fails if any log reaches Echo with a fixed timestamp.
+
 ## 1.0.4
 
 ### Build-EchoCoverage.ps1 1.0.4

@@ -100,6 +100,9 @@ Test-Case 'Echo received correct logs, types and play order; failed one rolled b
     $logs = @($st.logs | Where-Object { $_.owner_id -eq $uc[0].id } | Sort-Object play_order)
     Assert ($logs.Count -eq 2 -and $logs[0].msg_src_id -eq 1000111 -and $logs[1].msg_src_id -eq 1000222) 'types/order wrong'
     Assert ($logs[0].msg_src_name -eq 'Syslog - Generic AV') 'type name not resolved from Echo'
+    # A stored timestamp makes Echo tick "Custom Log Message Date" and replay with that fixed date
+    $dated = @($st.logs | Where-Object { $null -ne $_.timestamp })
+    Assert ($dated.Count -eq 0) "$($dated.Count) log(s) sent with a fixed timestamp; replays would land in the past"
     Assert (@($st.deleted).Count -ge 1) 'rollback not performed'
     Assert (-not @($st.usecases | Where-Object { $_.title -eq 'AIE: Echo Reject Rule' }).Count) 'orphan use case left behind'
 }

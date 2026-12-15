@@ -28,7 +28,7 @@
 
 | Item | State |
 |---|---|
-| Version | Build-EchoCoverage 1.0.4, LLX-Tool 1.1.1, Lab scripts (single-alarm quick-start) |
+| Version | Build-EchoCoverage 1.0.5, LLX-Tool 1.1.1, Lab scripts (single-alarm quick-start) |
 | Runtime | Windows PowerShell 5.1 (lab-verified for the Lab scripts and LLX-Tool) and PowerShell 7. Both test suites pass on 5.1 and 7 |
 | Live lab proof | Alarm → drilldown REST → LLX → Echo unpack → use case created via API (titled with alarm name) → replay → logs landed and parsed with the same MPE rule/metadata as the originals |
 | Tests | 14/14 end-to-end (mock), 19/19 LLX-Tool |
@@ -105,7 +105,7 @@ Done { Alarms, Drilldown, Llx, Echo },  Notes[]
 | C7 | The AIE rule ID differs from the alarm rule ID (e.g. AIE rule N → alarm rule N+1). Alarm names are `AIE: <AIE rule name>`, and the drilldown's `AIERuleName` has no `AIE: ` prefix. Matching is by name with the prefix ignored (`Get-NameKey`), and the drilldown `AIERuleID` is checked against the EMDB rule ID. | grouping in Main, `Get-RuleDrilldown` |
 | C8 | Echo API at `https://<host>:33333` needed **no login** in the lab | `Connect-Echo` |
 | C9 | Echo `POST /api/usecase`: **JSON:API → 415** (empty body). **Plain JSON `{title, description, timedelay}` → 201** with `{dateupdated, description, enabled, hosts[], id, logs[], pcaps[], timedelay, title}` | `New-EchoUseCase` (plain first) |
-| C10 | Echo `POST /api/addLogs` accepts `[{owner_id, description, message, log, msg_src_id, msg_src_name, timestamp, customtime, play_order}]`, with `msg_src_id` = log source **type** ID. Echo shows the logs under that type and replays them through `Echo_<n>_<typeId>` log sources / `EchoTestEntity`. | `Get-EchoLogPayload` |
+| C10 | Echo `POST /api/addLogs` accepts `[{owner_id, description, message, log, msg_src_id, msg_src_name, timestamp, customtime, play_order}]`, with `msg_src_id` = log source **type** ID. Echo shows the logs under that type and replays them through `Echo_<n>_<typeId>` log sources / `EchoTestEntity`. **`timestamp` must be null** (confirmed on Echo 2.0.3.26): Echo ignores `customtime` and ticks *Custom Log Message Date* whenever a timestamp is stored, then replays with that fixed date, so later replays land in the past and don't show in recent searches. | `Get-EchoLogPayload` |
 | C11 | Echo `POST /api/unpackLLXFile` (multipart, field `file`) accepts LLX-Tool output (HTTP 200) | `Invoke-EchoUnpack` |
 | C12 | Echo `GET /api/usecases`, `GET /api/msgsourcetypes`, `GET /api/usecasesByIds/{id}` respond 200 | `Get-EchoUseCaseIndex`, `Initialize-EchoTypes`, verify |
 | C13 | Replayed logs parsed identically to the originals (same MPE rule, common event, metadata) when the raw text was unaltered | – |

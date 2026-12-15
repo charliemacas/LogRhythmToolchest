@@ -159,7 +159,7 @@
 
 .NOTES
     Name    : Build-EchoCoverage.ps1
-    Version : 1.0.4 (formats confirmed in a live lab: LogRhythm 7.x drilldown API, Echo REST API)
+    Version : 1.0.5 (formats confirmed in a live lab: LogRhythm 7.x drilldown API, Echo REST API)
 #>
 #Requires -Version 5.1
 [CmdletBinding()]
@@ -220,7 +220,7 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.0.4'
+$ScriptVersion = '1.0.5'
 $StageOrder = @('Rules', 'Alarms', 'Drilldown', 'Llx', 'Echo')
 
 # =====================================================================================
@@ -942,7 +942,6 @@ function Remove-EchoUseCase([string]$Id) {
 
 function Get-EchoLogPayload($Rule, $Logs, [string]$UseCaseId) {
     $order = 0
-    $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss')
     foreach ($l in $Logs) {
         $order++
         $typeId = if ($null -ne $l.MsgSourceTypeID -and "$($l.MsgSourceTypeID)" -ne '') { [int]$l.MsgSourceTypeID } else { $null }
@@ -957,7 +956,9 @@ function Get-EchoLogPayload($Rule, $Logs, [string]$UseCaseId) {
             log          = $l.Message
             msg_src_id   = $typeId
             msg_src_name = $typeName
-            timestamp    = $now
+            # timestamp must be null: Echo ticks "Custom Log Message Date" whenever a timestamp is stored (it ignores
+            # customtime), and then replays every run with that fixed date, so later replays land in the past.
+            timestamp    = $null
             customtime   = $false
             play_order   = $order
         }

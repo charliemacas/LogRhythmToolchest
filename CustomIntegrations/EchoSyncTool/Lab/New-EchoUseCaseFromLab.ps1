@@ -226,7 +226,6 @@ if (-not $ucId) { throw "Could not create the use case. The requests and Echo's 
 
 # ================================================================ 5. add logs
 Write-Stage '5. Add the logs (POST /api/addLogs)'
-$now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss')
 $i = 0
 $payload = @(foreach ($l in $logs) {
         $i++
@@ -237,7 +236,7 @@ $payload = @(foreach ($l in $logs) {
             log          = [string]$l.Message
             msg_src_id   = $typeId
             msg_src_name = $MsgSourceTypeName
-            timestamp    = $now
+            timestamp    = $null   # null = "Custom Log Message Date" unticked: replays use the current time
             customtime   = $false
             play_order   = $i
         }
