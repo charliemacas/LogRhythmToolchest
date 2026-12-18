@@ -4,7 +4,7 @@ Export every LogRhythm AI Engine (AIE) rule to a readable report, with the rule 
 
 It's pure PowerShell: no SqlServer module, no LogRhythm API, no third-party tools. It only runs `SELECT` queries against the EMDB.
 
-![Sample output](docs/sample-output.png)
+<img width="1770" height="1350" alt="image" src="https://github.com/user-attachments/assets/8d645578-ec74-4625-a903-5cd4a878bb99" />
 
 *Example report built from made-up rules. Open [`docs/sample-output.html`](docs/sample-output.html) for the interactive version.*
 
